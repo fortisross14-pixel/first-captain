@@ -38,6 +38,7 @@ import { formatMinutes, rankTitle, xpToNext } from '../game/jobs';
 import { playBar } from '../minigames/bar';
 import { ENEMIES, runFight, type Enemy } from '../minigames/fight';
 import { playCargo } from '../minigames/cargo';
+import { flushStorage, kvGet, kvSet, onStorageError } from '../game/storage';
 import { NEED_NAMES, SKILLS, SKILL_INFO, currentSlot, deleteSave, latestSlot, loadGame, newGame, saveGame, slotInfo, useSlot, type Character, type GameState, type LocationId, type NeedId, type SkillId } from '../game/state';
 import { Creator } from '../ui/Creator';
 import { Dialogue, type Line } from '../ui/Dialogue';
@@ -144,12 +145,7 @@ export class Game {
 
   constructor(private readonly container: HTMLElement) {
     // Graphics quality: saved choice, otherwise low on modest phones.
-    let savedQuality: string | null = null;
-    try {
-      savedQuality = localStorage.getItem('pale-lamps-quality');
-    } catch {
-      /* storage unavailable */
-    }
+    const savedQuality = kvGet('pale-lamps-quality');
     const nav = navigator as Navigator & { deviceMemory?: number };
     const modest = (nav.hardwareConcurrency ?? 8) <= 4 || (nav.deviceMemory ?? 8) <= 3;
     this.quality = savedQuality === 'high' || savedQuality === 'low' ? savedQuality : modest ? 'low' : 'high';
@@ -207,6 +203,18 @@ export class Game {
 
     this.hud = new Hud(container, () => this.clock.cycleSpeed(), () => this.save(true), () => this.quitToTitle());
     this.hud.renderJournal = () => this.renderJournal();
+    // Save failures are never silent: a banner over everything, the title screen included.
+    const warn = document.createElement('div');
+    warn.className = 'toast gs storage-toast';
+    warn.setAttribute('role', 'alert');
+    container.appendChild(warn);
+    let warnTimer = 0;
+    onStorageError((msg) => {
+      warn.textContent = `${msg} Use Save to a file in Settings to keep this life safe.`;
+      warn.classList.add('show');
+      window.clearTimeout(warnTimer);
+      warnTimer = window.setTimeout(() => warn.classList.remove('show'), 7000);
+    });
     this.hud.onBag = () => this.openBag();
     this.hud.onPeople = () => this.openContacts();
     this.hud.onDecor = () => this.startDecor();
@@ -227,11 +235,7 @@ export class Game {
     };
     this.hud.onQuality = () => {
       const next = this.quality === 'high' ? 'low' : 'high';
-      try {
-        localStorage.setItem('pale-lamps-quality', next);
-      } catch {
-        /* storage unavailable */
-      }
+      kvSet('pale-lamps-quality', next);
       this.hud.toast('Graphics change applies after you reload the page.');
       return `${qualityLabel(next)} (after reload)`;
     };
@@ -267,7 +271,6 @@ export class Game {
     // Closing the tab or the app: save on the way out. And ask the browser to keep our storage.
     window.addEventListener('pagehide', () => this.save());
     window.addEventListener('pale-lamps-import', (e) => this.hud.onImport?.((e as CustomEvent<string>).detail));
-    void navigator.storage?.persist?.().catch(() => false);
     this.hud.onExport = () => {
       if (!this.state) return;
       this.save();
@@ -286,8 +289,8 @@ export class Game {
         const st = JSON.parse(text) as GameState;
         if (st?.version !== 1 || !st.character) throw new Error('not a save');
         if (!confirm(`Load the life of ${st.character.first} ${st.character.last} into slot ${currentSlot()}? The life in this slot now will be replaced.`)) return;
-        saveGame(st, currentSlot());
-        location.reload();
+        if (!saveGame(st, currentSlot())) return;
+        void flushStorage().then(() => location.reload());
       } catch {
         this.hud.toast('That file is not a Pale Lamps save.', 3500);
       }

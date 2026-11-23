@@ -1,4 +1,5 @@
 import type { SfxName } from './sfx';
+import { kvGet, kvSet } from '../game/storage';
 
 const KEY = 'pale-lamps-sound';
 
@@ -17,13 +18,7 @@ export class Sound {
   enabled: boolean;
 
   constructor() {
-    let saved: string | null = null;
-    try {
-      saved = localStorage.getItem(KEY);
-    } catch {
-      /* storage unavailable */
-    }
-    this.enabled = saved !== 'off';
+    this.enabled = kvGet(KEY) !== 'off';
     window.addEventListener('sfx', (e) => this.play((e as CustomEvent<SfxName>).detail));
     // Browsers only allow audio after a gesture.
     const unlock = () => {
@@ -38,11 +33,7 @@ export class Sound {
 
   toggle(): boolean {
     this.enabled = !this.enabled;
-    try {
-      localStorage.setItem(KEY, this.enabled ? 'on' : 'off');
-    } catch {
-      /* storage unavailable */
-    }
+    kvSet(KEY, this.enabled ? 'on' : 'off');
     if (this.ctx) this.master.gain.setTargetAtTime(this.enabled ? 0.8 : 0, this.ctx.currentTime, 0.1);
     return this.enabled;
   }

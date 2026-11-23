@@ -175,6 +175,7 @@ button:disabled { cursor: default; }
 .dialogue-catch { position: absolute; inset: 0; z-index: 19; }
 
 .toast { position: absolute; z-index: 25; left: 50%; top: 30%; transform: translate(-50%, -8px) rotate(-.8deg); max-width: min(88vw, 420px); padding: 9px 18px 10px; font: italic 500 16px/1.35 var(--f-display); text-align: center; opacity: 0; transition: opacity .25s, transform .25s; pointer-events: none; filter: drop-shadow(0 6px 14px rgba(0, 0, 0, .6)); }
+.storage-toast { z-index: 200; top: 12%; }
 .toast.show { opacity: 1; transform: translate(-50%, 0) rotate(-.8deg); }
 
 .bubbles { position: absolute; inset: 0; }

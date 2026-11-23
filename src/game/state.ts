@@ -8,6 +8,7 @@ import type { Fact, Pending } from './world';
 import type { Quest } from './quests';
 import type { Weather } from './calendar';
 import type { Parish } from './parish';
+import { kvGet, kvRemove, kvSet } from './storage';
 
 export const SKILLS = ['study', 'strength', 'arts', 'charisma', 'cunning', 'occult'] as const;
 export type SkillId = (typeof SKILLS)[number];
@@ -243,38 +244,29 @@ export function newGame(character: Character): GameState {
 export const SLOTS = [1, 2, 3] as const;
 const slotKey = (n: number) => `${KEY}-slot${n}`;
 let slot = 1;
-try {
-  const old = localStorage.getItem(KEY);
-  if (old && !localStorage.getItem(slotKey(1))) localStorage.setItem(slotKey(1), old);
-  if (old) localStorage.removeItem(KEY);
-  slot = Number(localStorage.getItem('pale-lamps-slot')) || 1;
-} catch {
-  /* storage unavailable */
+
+/** Call after initStorage(): moves an old single save into slot 1 and recalls the slot in play. */
+export function initSaves(): void {
+  const old = kvGet(KEY);
+  if (old && !kvGet(slotKey(1))) kvSet(slotKey(1), old);
+  if (old) kvRemove(KEY);
+  slot = Number(kvGet('pale-lamps-slot')) || 1;
 }
 
 export const currentSlot = () => slot;
 export function useSlot(n: number): void {
   slot = n;
-  try {
-    localStorage.setItem('pale-lamps-slot', String(n));
-  } catch {
-    /* storage unavailable */
-  }
+  kvSet('pale-lamps-slot', String(n));
 }
 
 export function saveGame(state: GameState, n = slot): boolean {
-  try {
-    (state as GameState & { savedAt?: number }).savedAt = Date.now();
-    localStorage.setItem(slotKey(n), JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
-  }
+  (state as GameState & { savedAt?: number }).savedAt = Date.now();
+  return kvSet(slotKey(n), JSON.stringify(state));
 }
 
 export function loadGame(n = slot): GameState | null {
   try {
-    const raw = localStorage.getItem(slotKey(n));
+    const raw = kvGet(slotKey(n));
     if (!raw) return null;
     const s = JSON.parse(raw) as GameState;
     return s && s.version === 1 && s.character ? upgrade(s) : null;
@@ -284,11 +276,7 @@ export function loadGame(n = slot): GameState | null {
 }
 
 export function deleteSave(n = slot): void {
-  try {
-    localStorage.removeItem(slotKey(n));
-  } catch {
-    /* storage unavailable */
-  }
+  kvRemove(slotKey(n));
 }
 
 /** What's in each slot, for the title screen. */
