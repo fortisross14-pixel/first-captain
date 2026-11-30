@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mat } from '../world/materials';
-import { mergeChildren } from '../world/merge';
+import people from '../assets/people.json';
 
 export type HairStyle = 'short' | 'long' | 'bun' | 'bald' | 'wig' | 'curls';
 export type HatKind = 'cap' | 'top' | 'bonnet' | 'bowler' | 'none';
@@ -40,276 +40,281 @@ export interface Rig {
   body: THREE.Group;
   legL: THREE.Group;
   legR: THREE.Group;
+  /** Knees: children of the legs. */
+  shinL: THREE.Group;
+  shinR: THREE.Group;
   armL: THREE.Group;
   armR: THREE.Group;
+  /** Elbows: children of the arms. Hold things in `foreR` (the hand is about 0.31 below it). */
+  foreL: THREE.Group;
+  foreR: THREE.Group;
   head: THREE.Group;
 }
 
-function part(geo: THREE.BufferGeometry, color: number, x = 0, y = 0, z = 0): THREE.Mesh {
-  const m = new THREE.Mesh(geo, mat(color, 0.85));
-  m.position.set(x, y, z);
-  m.castShadow = true;
-  return m;
+// ---------------------------------------------------------------------------------------------
+// The parts library, built in Blender (scripts/models/build_people.py → src/assets/people.json).
+
+interface PartData { bone: string; slot: string; min: number[]; max: number[]; pos: string; nrm: string; idx: string }
+interface Library { bones: Record<string, [number, number, number]>; parts: Record<string, PartData> }
+const LIB = people as unknown as Library;
+
+interface Decoded { pos: Float32Array; nrm: Float32Array; idx: Uint16Array; bone: string; slot: string }
+const decoded = new Map<string, Decoded>();
+
+function bytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
-const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
-/** A tapered, faceted tube: the basic low-poly limb and torso. */
-const taper = (top: number, bottom: number, h: number, sides = 6) => new THREE.CylinderGeometry(top, bottom, h, sides);
-const shade = (c: number, k: number) => new THREE.Color(c).multiplyScalar(k).getHex();
-
-/** Open shapes (coat tails, cloaks) share the body's material, so they merge into one draw call. */
-function doubleSided(geo: THREE.BufferGeometry, color: number): THREE.Mesh {
-  const m = new THREE.Mesh(geo, mat(color, 0.85));
-  m.castShadow = true;
-  return m;
+function partData(key: string): Decoded {
+  let d = decoded.get(key);
+  if (d) return d;
+  const p = LIB.parts[key];
+  if (!p) throw new Error(`No body part ${key}`);
+  const raw = bytes(p.pos);
+  const q = new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2);
+  const pos = new Float32Array(q.length);
+  for (let i = 0; i < q.length; i++) {
+    const a = i % 3;
+    pos[i] = p.min[a] + (q[i] / 65535) * (p.max[a] - p.min[a]);
+  }
+  const n8 = new Int8Array(bytes(p.nrm).buffer);
+  const nrm = new Float32Array(n8.length);
+  for (let i = 0; i < n8.length; i++) nrm[i] = n8[i] / 127;
+  const ib = bytes(p.idx);
+  const idx = new Uint16Array(ib.buffer, ib.byteOffset, ib.byteLength / 2);
+  d = { pos, nrm, idx, bone: p.bone, slot: p.slot };
+  decoded.set(key, d);
+  return d;
 }
 
 /**
- * A low-poly figure about 1.5 units tall, feet at y = 0, facing +z. Chunky and
- * readable from the street camera: a big head with a real face, collars, cuffs,
- * belts and boots, hair styles, hats, aprons, cloaks and a weapon in hand.
- * Everything merges into a few meshes per body part, so detail costs few draw calls.
+ * One material for every person: vertex colours, soft shading and a cool rim of light on the
+ * silhouette, so people stand out from the cobbles at street zoom and in the fog.
+ */
+export const personMaterial = (() => {
+  const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0 });
+  m.userData.noMerge = true;
+  m.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `{
+        vec3 vd = isOrthographic ? vec3(0.0, 0.0, 1.0) : normalize(vViewPosition);
+        float rimF = pow(1.0 - saturate(dot(normal, vd)), 3.0);
+        outgoingLight += vec3(0.42, 0.52, 0.7) * rimF * 0.16 * (0.5 + 0.5 * saturate(normal.y + 0.3));
+      }
+      #include <opaque_fragment>`,
+    );
+  };
+  return m;
+})();
+
+const shade = (c: number, k: number) => new THREE.Color(c).multiplyScalar(k).getHex();
+
+/** The colour of every slot for this look. */
+function palette(look: Look): Record<string, number> {
+  const hat = look.hatColor ?? 0x24201c;
+  const old = (look.age ?? 1) > 1.5;
+  const hair = old ? new THREE.Color(look.hair).lerp(new THREE.Color(0xb8b4ac), 0.6).getHex() : look.hair;
+  return {
+    skin: look.skin, skinDark: shade(look.skin, 0.88),
+    blush: new THREE.Color(look.skin).lerp(new THREE.Color(0xd0706a), 0.16).getHex(),
+    hair, hairDark: shade(hair, 0.78),
+    coat: look.coat, coatDark: shade(look.coat, 0.68),
+    trousers: look.trousers, trousersDark: shade(look.trousers, 0.66),
+    shirt: look.shirt, shirtDark: shade(look.shirt, 0.82),
+    boots: look.boots, bootsDark: shade(look.boots, 0.5), bootsLight: shade(look.boots, 1.5),
+    hat, hatDark: shade(hat, 0.5),
+    scarf: look.scarf ?? 0x6a2a2a, vest: look.vest ?? 0x2a2a30, apron: look.apron ?? 0xd8ccb0,
+    cloak: look.cloak ?? 0x1a1a20, cloakDark: shade(look.cloak ?? 0x1a1a20, 0.75),
+    beard: look.beard ?? hair, eyes: look.eyes ?? 0x3a2a1e,
+  };
+}
+
+/** Which parts make up this person. */
+function partsFor(look: Look): string[] {
+  const woman = !!look.skirt;
+  const k: string[] = [];
+  for (const s of ['L', 'R']) {
+    if (!woman) k.push(`thigh${s}`, `shin${s}`);
+    k.push(`boot${s}`, `sole${s}`, `lace${s}`, `shoulder${s}`, `upper${s}`, `fore${s}`, `cuff${s}`, `hand${s}`);
+  }
+  if (woman) {
+    k.push('torsoWoman', 'skirt', 'hem', 'sash', 'wButton0', 'wButton1', 'wButton2', 'wButton3');
+    if (look.scarf === undefined && look.cloak === undefined) k.push('lace');
+    if (look.apron !== undefined) k.push('apronWoman', 'bibWoman');
+  } else {
+    k.push('torsoMan', 'tailsMan', 'lapel-1', 'lapel1', 'pocket-1', 'pocket1', 'collarMan', 'shirtFront');
+    if (look.scarf === undefined) k.push('cravat');
+    if (look.vest !== undefined) k.push('vestMan', 'vestButton0', 'vestButton1', 'vestButton2');
+    else k.push('button0', 'button1', 'button2');
+    if (look.apron !== undefined) k.push('apronMan', 'apronTie');
+  }
+  if (look.scarf !== undefined) k.push('scarf');
+  if (look.cloak !== undefined) k.push('cloak', 'cloakCollar');
+  k.push('neck', 'skull', 'jaw', 'nose', 'mouth');
+  for (const s of ['-1', '1']) k.push(`ear${s}`, `sclera${s}`, `iris${s}`, `pupil${s}`, `glint${s}`, `lid${s}`, `brow${s}`, `cheek${s}`);
+  const style = look.hairStyle ?? (woman ? 'bun' : 'short');
+  const hairParts: Record<HairStyle, string[]> = {
+    short: ['hairShort'], long: ['hairLong'], bun: ['hairBun'], curls: ['hairCurls'], wig: ['hairCurls', 'wigQueue'], bald: ['hairBald'],
+  };
+  k.push(...hairParts[style]);
+  if (look.beard !== undefined) k.push('beard', 'moustache');
+  const hats: Record<HatKind, string[]> = {
+    cap: ['capCrown', 'capPeak', 'capButton'], top: ['topBrim', 'topCrown', 'topBand'],
+    bowler: ['bowlerBrim', 'bowlerDome', 'bowlerBand'], bonnet: ['bonnet', 'bonnetBrim', 'bonnetRibbon'], none: [],
+  };
+  k.push(...hats[look.hat]);
+  return k;
+}
+
+/** Merges the parts of one bone into a single vertex-coloured geometry. */
+function boneGeometry(keys: string[], colours: Record<string, number>, sx: number): THREE.BufferGeometry {
+  let nv = 0;
+  let ni = 0;
+  const ds = keys.map((k) => partData(k));
+  for (const d of ds) {
+    nv += d.pos.length / 3;
+    ni += d.idx.length;
+  }
+  const pos = new Float32Array(nv * 3);
+  const nrm = new Float32Array(nv * 3);
+  const col = new Float32Array(nv * 3);
+  const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  const c = new THREE.Color();
+  let vo = 0;
+  let io = 0;
+  for (const d of ds) {
+    const fixed = d.slot.startsWith('#');
+    c.setHex(fixed ? parseInt(d.slot.slice(1), 16) : colours[d.slot] ?? 0xff00ff, THREE.SRGBColorSpace);
+    const n = d.pos.length / 3;
+    for (let i = 0; i < n; i++) {
+      const o = (vo + i) * 3;
+      pos[o] = d.pos[i * 3] * sx;
+      pos[o + 1] = d.pos[i * 3 + 1];
+      pos[o + 2] = d.pos[i * 3 + 2] * sx;
+      nrm[o] = d.nrm[i * 3];
+      nrm[o + 1] = d.nrm[i * 3 + 1];
+      nrm[o + 2] = d.nrm[i * 3 + 2];
+      col[o] = c.r;
+      col[o + 1] = c.g;
+      col[o + 2] = c.b;
+    }
+    for (let i = 0; i < d.idx.length; i++) idx[io + i] = d.idx[i] + vo;
+    vo += n;
+    io += d.idx.length;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/** Simple held things (built in code: they are small). */
+function weaponMesh(kind: WeaponKind): THREE.Object3D {
+  const m = (geo: THREE.BufferGeometry, color: number, x: number, y: number, z: number, rx = 0) => {
+    const mesh = new THREE.Mesh(geo, mat(color, 0.7));
+    mesh.position.set(x, y, z);
+    mesh.rotation.x = rx;
+    mesh.castShadow = true;
+    return mesh;
+  };
+  const g = new THREE.Group();
+  if (kind === 'stick') g.add(m(new THREE.CylinderGeometry(0.014, 0.018, 0.9, 6), 0x4a3020, 0, -0.36, 0.06, 0.15), m(new THREE.IcosahedronGeometry(0.03, 1), 0x2a1a10, 0, 0.1, 0.05));
+  else if (kind === 'cudgel') g.add(m(new THREE.CylinderGeometry(0.045, 0.02, 0.42, 7), 0x5a3a22, 0, -0.46, 0.08, 0.5));
+  else if (kind === 'knife') g.add(m(new THREE.BoxGeometry(0.02, 0.16, 0.008), 0xc8ccd0, 0, -0.42, 0.06), m(new THREE.BoxGeometry(0.03, 0.07, 0.02), 0x3a2a1a, 0, -0.33, 0.06));
+  else g.add(m(new THREE.TorusGeometry(0.04, 0.012, 5, 10), 0x8a8a90, 0, -0.31, 0.045));
+  return g;
+}
+
+/**
+ * A person about 1.6 tall, feet at y = 0, facing +z, assembled from the Blender parts library:
+ * a tapered frock coat or a bodice and bell skirt, boots with toes, a face with eyes, nose,
+ * ears and brows, hair styles and hats. Each bone is one mesh in one shared material, so a
+ * person costs about ten draw calls whatever they wear.
  */
 export function createCharacter(look: Look): Rig {
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
   const s = look.build ?? 1;
-  const woman = !!look.skirt;
-  const coatDark = shade(look.coat, 0.72);
-  const skinDark = shade(look.skin, 0.86);
+  const colours = palette(look);
+  const byBone = new Map<string, string[]>();
+  for (const k of partsFor(look)) {
+    const b = partData(k).bone;
+    (byBone.get(b) ?? byBone.set(b, []).get(b)!).push(k);
+  }
+  const groups: Record<string, THREE.Group> = {};
+  const B = LIB.bones;
+  for (const name of Object.keys(B)) {
+    const g = new THREE.Group();
+    g.name = name;
+    groups[name] = g;
+  }
+  const at = (name: string, parent: string) => {
+    const p = B[name];
+    const q = B[parent];
+    groups[name].position.set((p[0] - q[0]) * (name.startsWith('arm') ? s : 1), p[1] - q[1], p[2] - q[2]);
+  };
+  const root = new THREE.Group();
+  const body = groups.body;
+  root.add(body);
+  for (const n of ['head', 'legL', 'legR', 'armL', 'armR']) {
+    at(n, 'body');
+    body.add(groups[n]);
+  }
+  for (const [n, p] of [['shinL', 'legL'], ['shinR', 'legR'], ['foreL', 'armL'], ['foreR', 'armR']] as const) {
+    at(n, p);
+    groups[p].add(groups[n]);
+  }
+  for (const [bone, keys] of byBone) {
+    const mesh = new THREE.Mesh(boneGeometry(keys, colours, bone === 'body' ? s : 1), personMaterial);
+    mesh.castShadow = true;
+    groups[bone].add(mesh);
+  }
+  if (look.weapon) groups.foreR.add(weaponMesh(look.weapon));
 
-  // --- Legs and boots ------------------------------------------------------
-  const hipY = 0.66;
-  const legs: THREE.Group[] = [];
-  for (const side of [-1, 1]) {
-    const leg = new THREE.Group();
-    leg.position.set(side * 0.1, hipY, 0);
-    if (!woman) {
-      leg.add(part(taper(0.085, 0.07, 0.5, 6), look.trousers, 0, -0.27, 0));
-      leg.add(part(box(0.15, 0.05, 0.16), shade(look.trousers, 0.8), 0, -0.5, 0));
-    }
-    leg.add(part(box(0.15, 0.12, 0.24), look.boots, 0, -0.6, 0.035));
-    leg.add(part(box(0.16, 0.035, 0.27), shade(look.boots, 0.55), 0, -0.655, 0.04));
-    leg.add(part(box(0.13, 0.05, 0.06), shade(look.boots, 1.3), 0, -0.57, 0.16));
-    body.add(leg);
-    legs.push(leg);
-  }
-
-  // --- Skirt, apron --------------------------------------------------------
-  if (woman) {
-    body.add(part(taper(0.2 * s, 0.35 * s, 0.6, 8), look.trousers, 0, 0.36, 0));
-    body.add(part(taper(0.352 * s, 0.36 * s, 0.07, 8), shade(look.trousers, 0.7), 0, 0.075, 0));
-    for (let i = 0; i < 4; i++) {
-      const pleat = part(box(0.02, 0.5, 0.02), shade(look.trousers, 0.82), Math.sin(i * 1.6 + 0.8) * 0.27 * s, 0.33, Math.cos(i * 1.6 + 0.8) * 0.27 * s);
-      body.add(pleat);
-    }
-  }
-  if (look.apron !== undefined) {
-    body.add(part(box(0.3 * s, woman ? 0.52 : 0.42, 0.02), look.apron, 0, woman ? 0.4 : 0.55, (woman ? 0.29 : 0.245) * s));
-    body.add(part(box(0.2 * s, 0.2, 0.02), look.apron, 0, 0.86, 0.215 * s));
-  }
-
-  // --- Torso: coat, shirt front, waistcoat, lapels, belt -------------------
-  body.add(part(taper(0.2 * s, 0.215 * s, 0.48, 8), look.coat, 0, 0.92, 0));
-  // Shoulders rounded so the silhouette isn't a tube.
-  for (const side of [-1, 1]) {
-    const sh = part(new THREE.IcosahedronGeometry(0.1 * s, 0), look.coat, side * 0.19 * s, 1.12, 0);
-    sh.scale.set(1, 0.75, 1);
-    body.add(sh);
-  }
-  if (!woman) {
-    const tails = doubleSided(new THREE.CylinderGeometry(0.225 * s, 0.27 * s, 0.32, 8, 1, true, Math.PI * 0.15, Math.PI * 1.7), look.coat);
-    tails.position.y = 0.58;
-    body.add(tails);
-  }
-  // Shirt front and the open coat.
-  body.add(part(box(0.15 * s, 0.32, 0.04), look.shirt, 0, 1.0, 0.19 * s));
-  if (look.vest !== undefined) {
-    for (const side of [-1, 1]) body.add(part(box(0.075 * s, 0.24, 0.04), look.vest, side * 0.045 * s, 0.9, 0.2 * s));
-    for (const y of [0.97, 0.9, 0.83]) body.add(part(box(0.02, 0.02, 0.02), 0xc8b080, 0.012, y, 0.225 * s));
-  } else if (!woman) {
-    for (const y of [0.96, 0.86]) body.add(part(box(0.025, 0.025, 0.02), 0xc8b080, 0.06, y, 0.215 * s));
-  }
-  for (const side of [-1, 1]) {
-    const lapel = part(box(0.05, 0.24, 0.03), coatDark, side * 0.085 * s, 1.03, 0.2 * s);
-    lapel.rotation.z = side * -0.32;
-    body.add(lapel);
-  }
-  if (woman) {
-    // Bodice waist and a lace collar.
-    body.add(part(taper(0.205 * s, 0.205 * s, 0.05, 8), shade(look.coat, 0.6), 0, 0.7, 0));
-  } else {
-    body.add(part(taper(0.222 * s, 0.222 * s, 0.05, 8), 0x231e1a, 0, 0.72, 0));
-    body.add(part(box(0.06, 0.05, 0.02), 0xb08a3e, 0, 0.72, 0.225 * s));
-  }
-
-  // Neck, collar and cravat or neckerchief.
-  body.add(part(taper(0.06, 0.07, 0.1, 6), skinDark, 0, 1.2, 0));
-  body.add(part(taper(0.09, 0.1, 0.06, 8), look.shirt, 0, 1.17, 0));
-  if (look.scarf !== undefined) {
-    const scarf = part(new THREE.TorusGeometry(0.11, 0.045, 5, 8), look.scarf, 0, 1.16, 0.01);
-    scarf.rotation.x = Math.PI / 2;
-    body.add(scarf);
-    body.add(part(box(0.07, 0.18, 0.04), look.scarf, 0.06, 1.05, 0.18 * s));
-  } else if (!woman) {
-    // A cravat knot below the collar.
-    body.add(part(box(0.06, 0.04, 0.03), shade(look.shirt, 0.85), 0, 1.1, 0.17 * s));
-  }
-
-  // Cloak: a cape from the shoulders to the knees.
-  if (look.cloak !== undefined) {
-    const cloak = doubleSided(new THREE.CylinderGeometry(0.2 * s, 0.34 * s, 0.82, 9, 1, true, Math.PI * 0.62, Math.PI * 1.76), look.cloak);
-    cloak.position.set(0, 0.76, -0.01);
-    body.add(cloak);
-    body.add(part(taper(0.23 * s, 0.25 * s, 0.07, 9), shade(look.cloak, 0.8), 0, 1.15, 0));
-  }
-
-  // --- Arms and hands ------------------------------------------------------
-  const arms: THREE.Group[] = [];
-  for (const side of [-1, 1]) {
-    const arm = new THREE.Group();
-    arm.position.set(side * 0.255 * s, 1.11, 0);
-    arm.add(part(taper(0.062, 0.055, 0.42, 6), look.coat, 0, -0.21, 0));
-    arm.add(part(taper(0.064, 0.064, 0.06, 6), look.shirt, 0, -0.44, 0));
-    // A mitten hand with a thumb.
-    arm.add(part(box(0.075, 0.09, 0.065), look.skin, 0, -0.51, 0.005));
-    arm.add(part(box(0.03, 0.05, 0.03), look.skin, -side * 0.035, -0.49, 0.03));
-    body.add(arm);
-    arms.push(arm);
-  }
-  // A weapon in the right hand.
-  if (look.weapon) {
-    const hand = arms[1];
-    if (look.weapon === 'stick') {
-      const st = part(taper(0.014, 0.018, 0.9, 5), 0x4a3020, 0, -0.56, 0.06);
-      st.rotation.x = 0.15;
-      hand.add(st, part(new THREE.IcosahedronGeometry(0.03, 0), 0x2a1a10, 0, -0.12, 0.05));
-    } else if (look.weapon === 'cudgel') {
-      const c = part(taper(0.045, 0.02, 0.42, 6), 0x5a3a22, 0, -0.66, 0.08);
-      c.rotation.x = 0.5;
-      hand.add(c);
-    } else if (look.weapon === 'knife') {
-      const k = part(box(0.02, 0.16, 0.008), 0xc8ccd0, 0, -0.62, 0.06);
-      hand.add(k, part(box(0.03, 0.07, 0.02), 0x3a2a1a, 0, -0.53, 0.06));
-    } else {
-      const ring = part(new THREE.TorusGeometry(0.04, 0.012, 4, 8), 0x8a8a90, 0, -0.52, 0.045);
-      hand.add(ring);
-    }
-  }
-
-  // --- Head and face -------------------------------------------------------
-  const head = new THREE.Group();
-  head.position.y = 1.24;
-  const skull = part(new THREE.IcosahedronGeometry(0.19, 2), look.skin, 0, 0.17, 0);
-  skull.scale.set(1, 1.1, 0.95);
-  head.add(skull);
-  const iris = look.eyes ?? 0x3a2a1e;
-  for (const side of [-1, 1]) {
-    head.add(part(box(0.06, 0.05, 0.02), 0xf4efe6, side * 0.065, 0.19, 0.172));
-    head.add(part(box(0.032, 0.042, 0.02), iris, side * 0.06, 0.188, 0.18));
-    head.add(part(box(0.014, 0.016, 0.01), 0x0e0a08, side * 0.06, 0.19, 0.188));
-    const brow = part(box(0.07, 0.018, 0.02), shade(look.hair, 0.8), side * 0.066, 0.243, 0.172);
-    brow.rotation.z = side * -0.12;
-    head.add(brow);
-    head.add(part(box(0.035, 0.07, 0.05), skinDark, side * 0.188, 0.17, 0));
-    // Rosy cheeks.
-    head.add(part(box(0.04, 0.022, 0.01), new THREE.Color(look.skin).lerp(new THREE.Color(0xd0706a), 0.35).getHex(), side * 0.105, 0.135, 0.168));
-  }
-  const nose = part(new THREE.ConeGeometry(0.03, 0.07, 4), skinDark, 0, 0.15, 0.2);
-  nose.rotation.x = Math.PI / 2;
-  head.add(nose);
-  head.add(part(box(0.08, 0.018, 0.02), 0x7a3a32, 0, 0.09, 0.165));
-  for (const side of [-1, 1]) head.add(part(box(0.018, 0.018, 0.02), 0x7a3a32, side * 0.045, 0.098, 0.162));
-
-  // Hair.
-  const style = look.hairStyle ?? (woman ? 'bun' : 'short');
-  const hairCol = look.hair;
-  if (style !== 'bald') {
-    const cap = part(new THREE.SphereGeometry(0.2, 8, 5, 0, Math.PI * 2, 0, Math.PI / 2.2), hairCol, 0, 0.19, -0.01);
-    head.add(cap);
-    head.add(part(box(0.34, 0.16, 0.12), hairCol, 0, 0.14, -0.12));
-    // Fringe.
-    head.add(part(box(0.26, 0.05, 0.06), hairCol, 0, 0.3, 0.13));
-  } else {
-    for (const side of [-1, 1]) head.add(part(box(0.05, 0.08, 0.14), hairCol, side * 0.18, 0.18, -0.06));
-  }
-  if (style === 'long') {
-    head.add(part(box(0.34, 0.34, 0.1), hairCol, 0, 0.02, -0.14));
-    for (const side of [-1, 1]) head.add(part(box(0.06, 0.26, 0.1), hairCol, side * 0.18, 0.06, -0.02));
-  } else if (style === 'bun') {
-    head.add(part(new THREE.IcosahedronGeometry(0.09, 0), hairCol, 0, 0.28, -0.17));
-    for (const side of [-1, 1]) head.add(part(box(0.05, 0.1, 0.08), hairCol, side * 0.18, 0.2, 0.02));
-  } else if (style === 'wig' || style === 'curls') {
-    for (const side of [-1, 1]) for (const y of [0.1, 0.2]) head.add(part(new THREE.IcosahedronGeometry(0.06, 0), hairCol, side * 0.19, y, -0.03));
-    if (style === 'wig') head.add(part(box(0.06, 0.12, 0.04), 0x1a1a1a, 0, 0.04, -0.2));
-  } else if (style === 'short') {
-    for (const side of [-1, 1]) head.add(part(box(0.04, 0.1, 0.06), hairCol, side * 0.19, 0.16, 0.06));
-  }
-  if (look.beard !== undefined) {
-    head.add(part(box(0.22, 0.1, 0.1), look.beard, 0, 0.04, 0.12));
-    for (const side of [-1, 1]) head.add(part(box(0.04, 0.12, 0.08), look.beard, side * 0.17, 0.1, 0.07));
-    head.add(part(box(0.1, 0.025, 0.02), look.beard, 0, 0.115, 0.18));
-  }
-
-  // Hats.
-  const hatColor = look.hatColor ?? 0x24201c;
-  const band = shade(hatColor, 0.55);
-  if (look.hat === 'cap') {
-    const crown = part(taper(0.2, 0.205, 0.08, 8), hatColor, 0, 0.35, -0.01);
-    crown.scale.z = 1.05;
-    head.add(crown, part(new THREE.IcosahedronGeometry(0.07, 0), hatColor, 0, 0.4, 0.02));
-    const peak = part(box(0.26, 0.025, 0.14), shade(hatColor, 0.85), 0, 0.32, 0.17);
-    peak.rotation.x = 0.15;
-    head.add(peak);
-  } else if (look.hat === 'top') {
-    head.add(part(taper(0.29, 0.29, 0.025, 10), hatColor, 0, 0.35, 0));
-    head.add(part(taper(0.16, 0.17, 0.32, 10), hatColor, 0, 0.52, 0));
-    head.add(part(taper(0.172, 0.172, 0.05, 10), band, 0, 0.4, 0));
-  } else if (look.hat === 'bowler') {
-    head.add(part(taper(0.27, 0.27, 0.025, 10), hatColor, 0, 0.35, 0));
-    head.add(part(new THREE.SphereGeometry(0.18, 10, 5, 0, Math.PI * 2, 0, Math.PI / 2), hatColor, 0, 0.36, 0));
-    head.add(part(taper(0.182, 0.182, 0.04, 10), band, 0, 0.38, 0));
-  } else if (look.hat === 'bonnet') {
-    const bonnet = part(new THREE.SphereGeometry(0.235, 9, 5, 0, Math.PI * 2, 0, Math.PI / 1.8), hatColor, 0, 0.2, -0.04);
-    bonnet.rotation.x = -0.4;
-    head.add(bonnet);
-    head.add(part(taper(0.25, 0.25, 0.03, 10), shade(hatColor, 0.8), 0, 0.27, 0.07));
-    for (const side of [-1, 1]) {
-      const ribbon = part(box(0.025, 0.14, 0.02), 0x7a2a2a, side * 0.15, 0.05, 0.1);
-      ribbon.rotation.z = side * 0.3;
-      head.add(ribbon);
-    }
-    head.add(part(box(0.08, 0.04, 0.03), 0x7a2a2a, 0, 0.0, 0.14));
-  }
-  body.add(head);
-
-  // Age: children are small with big heads; the old are grey, a little bent.
+  const head = groups.head;
+  // Heads a touch big, toy-like, so faces and hats read from the street camera.
+  head.scale.setScalar(1.12);
+  // Age: children are small with big heads; the old are a little bent.
   const age = look.age ?? 1;
   if (age < 1) {
     const k = 0.55 + age * 0.45;
     body.scale.setScalar(k);
-    head.scale.setScalar(1 + (1 - age) * 0.35);
+    head.scale.setScalar(1.12 * (1 + (1 - age) * 0.35));
   } else if (age > 1.5) {
     body.rotation.x = 0.08;
     head.rotation.x = 0.1;
   }
-
-  mergeChildren(root);
-  return { root, body, legL: legs[0], legR: legs[1], armL: arms[0], armR: arms[1], head };
+  return {
+    root, body, head,
+    legL: groups.legL, legR: groups.legR, shinL: groups.shinL, shinR: groups.shinR,
+    armL: groups.armL, armR: groups.armR, foreL: groups.foreL, foreR: groups.foreR,
+  };
 }
 
 /** Procedural walk / idle animation. `stride` 0 = idle, 1 = full walk. */
 export function animateRig(rig: Rig, phase: number, stride: number, t: number): void {
-  const swing = Math.sin(phase) * 0.65 * stride;
+  const sw = Math.sin(phase);
+  const swing = sw * 0.6 * stride;
   rig.legL.rotation.x = swing;
   rig.legR.rotation.x = -swing;
-  rig.armL.rotation.x = -swing * 0.8;
-  rig.armR.rotation.x = swing * 0.8;
-  rig.armL.rotation.z = -0.06;
-  rig.armR.rotation.z = 0.06;
+  // Knees bend as each foot comes through, and stay soft when standing.
+  rig.shinL.rotation.x = Math.max(0, -Math.cos(phase)) * 0.8 * stride + 0.04;
+  rig.shinR.rotation.x = Math.max(0, Math.cos(phase)) * 0.8 * stride + 0.04;
+  rig.armL.rotation.x = -swing * 0.75;
+  rig.armR.rotation.x = swing * 0.75;
+  rig.armL.rotation.z = -0.07;
+  rig.armR.rotation.z = 0.07;
+  // Elbows: a little bend that grows on the forward swing.
+  rig.foreL.rotation.x = -0.18 - Math.max(0, -sw) * 0.35 * stride;
+  rig.foreR.rotation.x = -0.18 - Math.max(0, sw) * 0.35 * stride;
   const breathe = Math.sin(t * 1.8) * 0.012 * (1 - stride);
-  rig.body.position.y = Math.abs(Math.sin(phase)) * 0.045 * stride + breathe;
+  rig.body.position.y = Math.abs(Math.cos(phase)) * 0.035 * stride + breathe;
   rig.body.rotation.x = 0.05 * stride;
-  rig.head.rotation.y = Math.sin(t * 0.5) * 0.15 * (1 - stride);
+  rig.body.rotation.y = Math.sin(phase) * 0.06 * stride;
+  rig.head.rotation.y = Math.sin(t * 0.5) * 0.15 * (1 - stride) - Math.sin(phase) * 0.05 * stride;
 }

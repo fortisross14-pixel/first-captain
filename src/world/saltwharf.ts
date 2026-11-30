@@ -6,6 +6,8 @@ import { HOUSES } from './saltwharfHomes';
 import { SPOTS, buildSpot } from './scavenge';
 import { EXITS } from './exits';
 import { mergeSubtree } from './merge';
+import { withDetail } from './textures';
+import { blenderBuilding } from './blenderBuildings';
 import { C, mat } from './materials';
 import {
   makeBarge, makeBarrel, makeBollard, makeBuilding, makeCrateStack, makeFence, makeLamp,
@@ -78,6 +80,16 @@ const BUILDINGS: BuildingDef[] = [
 
 export const CAMERA_DISTANCE = 40;
 
+/** The Copper Cup, modelled in Blender, with its painted name on the fascia. */
+function copperCup(): THREE.Group {
+  const g = blenderBuilding('pub');
+  const sign = makeSign('THE COPPER CUP', 3.6, '#14281e', '#e6c77a');
+  sign.position.set(0, 2.37, -3.19);
+  sign.rotation.y = Math.PI;
+  g.add(sign);
+  return g;
+}
+
 export function buildSaltwharf(): Location {
   const scene = new THREE.Scene();
   const grid = new Grid(MAP_W, MAP_H);
@@ -98,26 +110,30 @@ export function buildSaltwharf(): Location {
   for (let z = 18; z <= 20; z++) grid.setKind(29, z, 'yard');
 
   const r = rng(1871);
-  const tileGeo = new THREE.BoxGeometry(0.97, 0.12, 0.97);
-  const tileMat = new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true });
-  const landTiles = MAP_W * (MAP_H - WATER_ROWS);
-  const tiles = new THREE.InstancedMesh(tileGeo, tileMat, landTiles);
-  tiles.receiveShadow = true;
+  // The street in granite setts, the quay in big flagstones (one instanced mesh each).
+  const tileGeo = new THREE.BoxGeometry(1, 0.12, 1);
   const m4 = new THREE.Matrix4();
   const col = new THREE.Color();
-  let n = 0;
-  for (let z = WATER_ROWS; z < MAP_H; z++) {
-    for (let x = 0; x < MAP_W; x++) {
+  const cellsOf = (quay: boolean) => {
+    const out: [number, number][] = [];
+    for (let z = WATER_ROWS; z < MAP_H; z++) for (let x = 0; x < MAP_W; x++) if ((grid.kind(x, z) === 'quay') === quay) out.push([x, z]);
+    return out;
+  };
+  for (const quay of [false, true]) {
+    const list = cellsOf(quay);
+    const tm = withDetail(new THREE.MeshStandardMaterial({ roughness: 0.95, flatShading: true }), quay ? 'flag' : 'cobble');
+    const tiles = new THREE.InstancedMesh(tileGeo, tm, list.length);
+    tiles.receiveShadow = true;
+    list.forEach(([x, z], n) => {
       const kind = grid.kind(x, z);
       const base = kind === 'quay' ? C.quay : kind === 'yard' ? C.yard : C.cobble;
-      m4.makeTranslation(x + 0.5, -0.06 + (r() - 0.5) * 0.02, z + 0.5);
+      m4.makeTranslation(x + 0.5, -0.06 + (r() - 0.5) * 0.01, z + 0.5);
       tiles.setMatrixAt(n, m4);
-      col.setHex(base).offsetHSL(0, 0, (r() - 0.5) * 0.06);
+      col.setHex(base).offsetHSL(0, 0, (r() - 0.5) * 0.035);
       tiles.setColorAt(n, col);
-      n++;
-    }
+    });
+    root.add(tiles);
   }
-  root.add(tiles);
 
   // Bedrock under the tiles so gaps read as mortar.
   const bed = new THREE.Mesh(new THREE.BoxGeometry(MAP_W + 16, 1, MAP_H - WATER_ROWS + 10), mat(0x24221f));
@@ -126,7 +142,7 @@ export function buildSaltwharf(): Location {
   root.add(bed);
 
   // Quay wall dropping into the river.
-  const wall = new THREE.Mesh(new THREE.BoxGeometry(MAP_W + 16, 1.4, 0.4), mat(C.quayEdge));
+  const wall = new THREE.Mesh(new THREE.BoxGeometry(MAP_W + 16, 1.4, 0.4), mat(C.quayEdge, 0.9, 0, 'stone'));
   wall.position.set(MAP_W / 2, -0.7, WATER_ROWS - 0.2);
   root.add(wall);
 
@@ -162,7 +178,7 @@ export function buildSaltwharf(): Location {
   const mapRectsLater: MapRect[] = [];
   BUILDINGS.forEach((def, i) => {
     const doorOffset = def.doorX + 0.5 - (def.x + def.w / 2);
-    const b = makeBuilding(def.w, def.d, def.h, def.style, 100 + i * 17, { doorOffset, faceNorth: def.faceNorth, sign: def.sign, kind: def.id === 'warehouse' ? 'warehouse' : def.id === 'tenements' ? 'house' : undefined });
+    const b = def.id === 'coppercup' ? copperCup() : makeBuilding(def.w, def.d, def.h, def.style, 100 + i * 17, { doorOffset, faceNorth: def.faceNorth, sign: def.sign, kind: def.id === 'warehouse' ? 'warehouse' : def.id === 'tenements' ? 'house' : undefined });
     b.position.set(def.x + def.w / 2, 0, def.z + def.d / 2);
     b.userData.placeId = def.id;
     root.add(b);
@@ -264,15 +280,14 @@ export function buildSaltwharf(): Location {
   // St. Botolph-by-the-River: the church, its spire, and the clergy house door.
   const church = new THREE.Group();
   church.userData.placeId = 'church';
-  const nave = makeBuilding(9, 5, 6.2, { wall: C.stone, roof: C.roofSlate, roofType: 'gable', trim: 0x4a4440 }, 777, { doorOffset: -0.5, faceNorth: true, sign: 'ST. BOTOLPH', kind: 'church' });
+  // Modelled in Blender: tower, belfry, broach spire, buttresses and lancets (scripts/models/build_buildings.py).
+  const nave = blenderBuilding('church');
   nave.position.set(5.5, 0, 37.5);
   church.add(nave);
-  const tower = new THREE.Mesh(new THREE.BoxGeometry(2, 9, 2), mat(C.stone));
-  tower.position.set(2, 4.5, 36.5);
-  const spire = new THREE.Mesh(new THREE.ConeGeometry(1.5, 4.5, 4), mat(C.roofSlate));
-  spire.position.set(2, 11.2, 36.5);
-  spire.rotation.y = Math.PI / 4;
-  church.add(tower, spire);
+  const churchSign = makeSign('ST. BOTOLPH', 1.5);
+  churchSign.position.set(5.0, 4.3, 37.5 - 2.85);
+  churchSign.rotation.y = Math.PI;
+  church.add(churchSign);
   root.add(church);
   tappables.push(church);
   grid.blockRect(1, 35, 9, 5);
@@ -395,7 +410,7 @@ export function buildSaltwharf(): Location {
   mergeSubtree(barge2);
   const statics = new THREE.Group();
   for (const c of [...root.children]) {
-    if (tappables.includes(c) || c === water || c === tiles || c === barge || c === barge2) continue;
+    if (tappables.includes(c) || c === water || (c as THREE.InstancedMesh).isInstancedMesh || c === barge || c === barge2) continue;
     statics.add(c);
   }
   root.add(statics);

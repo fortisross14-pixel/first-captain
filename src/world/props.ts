@@ -84,7 +84,7 @@ export interface BuildingStyle {
 export type BuildingKind = 'house' | 'shop' | 'warehouse' | 'church';
 
 const STONE_TRIM = 0x9a9284;
-const STAINED = new THREE.MeshStandardMaterial({ color: 0x2a1e3a, emissive: 0x7a4a8a, emissiveIntensity: 0.55, flatShading: true });
+export const STAINED = new THREE.MeshStandardMaterial({ color: 0x2a1e3a, emissive: 0x7a4a8a, emissiveIntensity: 0.55, flatShading: true });
 const DOOR_COLOURS = [0x1f3a2c, 0x4a1c1c, 0x1a1c22, 0x1c2a44, 0x3a2a1a];
 const SHUTTERS = [0x2a3a2a, 0x3a2a22, 0x22303a];
 
@@ -105,12 +105,14 @@ export function makeBuilding(
   const r = rng(seed);
   const g = new THREE.Group();
   const kind: BuildingKind = opts.kind ?? (opts.sign ? 'shop' : 'house');
-  const wallM = mat(style.wall);
+  const brickWall = style.wall !== C.plaster && style.wall !== C.stone;
+  const wallM = mat(style.wall, 0.9, 0, brickWall ? 'brick' : style.wall === C.stone ? 'stone' : 'plaster');
+  const roofM = mat(style.roof, 0.9, 0, style.roof === C.roofTile ? 'tiles' : 'slate');
   const trimM = mat(style.trim ?? C.timber);
-  const stoneM = mat(STONE_TRIM);
+  const stoneM = mat(STONE_TRIM, 0.9, 0, 'stone');
   const darkM = mat(C.woodDark);
   const sootM = mat(new THREE.Color(style.wall).multiplyScalar(0.72).getHex());
-  const brick = style.wall !== C.plaster && style.wall !== C.stone;
+  const brick = brickWall;
   const f = opts.faceNorth ? -1 : 1;
   const zf = f * (d / 2); // the street face
   /** A box on the street face, `out` metres proud of the wall. */
@@ -122,7 +124,7 @@ export function makeBuilding(
 
   // Body, plinth, and soot gathered under the eaves.
   g.add(box(w, h, d, wallM, 0, h / 2, 0));
-  g.add(box(w + 0.08, 0.5, d + 0.08, mat(C.brickSoot), 0, 0.25, 0));
+  g.add(box(w + 0.08, 0.5, d + 0.08, mat(C.brickSoot, 0.9, 0, 'stone'), 0, 0.25, 0));
   face(w, 0.7, 0.01, sootM, 0, h - 0.35);
   const storeyH = 2.2;
   const storeys = Math.max(1, Math.floor((h - 0.3) / storeyH));
@@ -140,12 +142,12 @@ export function makeBuilding(
   face(w + 0.16, 0.14, 0.14, kind === 'church' || brick ? stoneM : trimM, 0, h - 0.07);
   face(w + 0.26, 0.08, 0.24, kind === 'church' || brick ? stoneM : trimM, 0, h + 0.03);
   if (style.roofType === 'flat') {
-    g.add(box(w + 0.1, 0.35, d + 0.1, mat(style.roof), 0, h + 0.17, 0));
+    g.add(box(w + 0.1, 0.35, d + 0.1, roofM, 0, h + 0.17, 0));
     face(w, 0.55, 0.16, wallM, 0, h + 0.33);
     face(w + 0.1, 0.08, 0.22, stoneM, 0, h + 0.64);
   } else {
     const rise = Math.min(2.2, d * 0.35);
-    const roof = gableRoof(w, d, rise, 0.25, mat(style.roof));
+    const roof = gableRoof(w, d, rise, 0.25, roofM);
     roof.position.y = h;
     g.add(roof);
     g.add(box(w + 0.52, 0.1, 0.16, mat(0x3a3430), 0, h + rise + 0.03, 0));
@@ -163,7 +165,7 @@ export function makeBuilding(
         g.add(box(0.9, 0.85, 0.9, wallM, dx, dy, dzz));
         g.add(box(0.5, 0.5, 0.05, r() < 0.5 ? glow.windowLit : glow.windowDark, dx, dy + 0.02, dzz + f * 0.46));
         g.add(box(0.62, 0.06, 0.1, stoneM, dx, dy - 0.26, dzz + f * 0.47));
-        const cap = gableRoof(1.0, 1.0, 0.45, 0.06, mat(style.roof));
+        const cap = gableRoof(1.0, 1.0, 0.45, 0.06, roofM);
         cap.rotation.y = Math.PI / 2;
         cap.position.set(dx, dy + 0.42, dzz);
         g.add(cap);
@@ -178,7 +180,7 @@ export function makeBuilding(
     const cz = (r() - 0.5) * d * 0.4;
     const ch = 1.4 + r() * 0.8;
     const sw = 0.5 + Math.floor(r() * 3) * 0.2;
-    g.add(box(sw, ch, 0.5, mat(C.brickDark), cx, h + ch / 2 + 0.4, cz));
+    g.add(box(sw, ch, 0.5, mat(C.brickDark, 0.9, 0, 'brick'), cx, h + ch / 2 + 0.4, cz));
     g.add(box(sw + 0.14, 0.12, 0.64, stoneM, cx, h + ch + 0.42, cz));
     const pots = Math.max(1, Math.round(sw / 0.3));
     for (let k = 0; k < pots; k++) {

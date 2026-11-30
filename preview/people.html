@@ -1,0 +1,26 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>People preview</title>
+<style>html,body{margin:0;background:#2a2c33;overflow:hidden}</style></head>
+<body><script type="module">
+import * as THREE from 'three';
+import { createCharacter, animateRig } from '../src/actors/characterModel.ts';
+import { RESIDENTS } from '../src/game/residents.ts';
+const q = new URLSearchParams(location.search);
+const r = new THREE.WebGLRenderer({ antialias: true });
+r.setPixelRatio(1); r.setSize(innerWidth, innerHeight); r.shadowMap.enabled = true;
+document.body.appendChild(r.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x2a2c33);
+scene.add(new THREE.HemisphereLight(0xb8c4d8, 0x3a3028, 1.2));
+const sun = new THREE.DirectionalLight(0xfff0dc, 2.2); sun.position.set(3, 6, 5); sun.castShadow = true; scene.add(sun);
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x4d4b47 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const looks = RESIDENTS.map((x) => x.look).slice(0, Number(q.get('n') || 8));
+const rigs = looks.map((l, i) => { const g = createCharacter(l); g.root.position.x = (i - (looks.length - 1) / 2) * 0.9; scene.add(g.root); return g; });
+const top = q.has('top');
+const cam = new THREE.PerspectiveCamera(top ? 30 : 22, innerWidth / innerHeight, 0.1, 100);
+if (top) { cam.position.set(0, 9, 6.5); cam.lookAt(0, 0.6, 0); } else { cam.position.set(0, 1.5, 4.0 + looks.length * 0.9); cam.lookAt(0, 0.9, 0); }
+const stride = Number(q.get('walk') || 0);
+rigs.forEach((g) => { g.root.rotation.y = Number(q.get('turn') || 0); animateRig(g, 1.2, stride, 0.5); });
+r.render(scene, cam);
+window.done = true;
+</script></body></html>

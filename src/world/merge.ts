@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { withDetail } from './textures';
 
 /** Geometry ready to merge: non-indexed, position + normal + colour, in the target's space. */
 function prepared(mesh: THREE.Mesh, toTarget: THREE.Matrix4): THREE.BufferGeometry {
@@ -25,10 +26,12 @@ const plain = (m: THREE.Material): m is THREE.MeshStandardMaterial => {
 
 const shared = new Map<string, THREE.MeshStandardMaterial>();
 function sharedFor(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
-  const key = `${m.roughness}|${m.metalness}|${m.side}`;
+  const pattern = m.userData.pattern;
+  const key = `${m.roughness}|${m.metalness}|${m.side}|${pattern ?? ''}`;
   let s = shared.get(key);
   if (!s) {
     s = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: m.roughness, metalness: m.metalness, side: m.side, flatShading: true });
+    if (pattern) withDetail(s, pattern);
     shared.set(key, s);
   }
   return s;
@@ -47,7 +50,7 @@ const mergeable = (o: THREE.Object3D): o is THREE.Mesh => {
   const m = o as THREE.Mesh;
   if (!m.isMesh || (m as THREE.InstancedMesh).isInstancedMesh) return false;
   const mat = m.material as THREE.MeshStandardMaterial;
-  return !Array.isArray(mat) && !mat.map;
+  return !Array.isArray(mat) && !mat.map && !mat.userData.noMerge;
 };
 
 /**

@@ -196,8 +196,8 @@ export class Npc {
       p.position.set(0, 0.95, 0);
       rig.body.add(p);
     } else {
-      p.position.set(0, -0.58, 0.06);
-      rig.armR.add(p);
+      p.position.set(0, -0.34, 0.06);
+      rig.foreR.add(p);
     }
     this.prop = p;
   }

@@ -34,10 +34,6 @@ export function makeGhost(): THREE.Group {
       m.castShadow = false;
     }
   });
-  // Tails of a Georgian coat.
-  const tails = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.5, 0.06), ghostMat);
-  tails.position.set(0, 0.5, -0.2);
-  rig.body.add(tails);
   rig.armL.rotation.x = -0.3;
   rig.armR.rotation.z = 0.5;
   const light = new THREE.PointLight(0x8fb8e0, 2.5, 3.5, 1.5);

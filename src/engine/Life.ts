@@ -216,8 +216,8 @@ export class Life {
         },
       });
     const bell = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.12, 6), basic(0xb08a3e));
-    bell.position.set(0, -0.62, 0.04);
-    crier.walker.rig.armR.add(bell);
+    bell.position.set(0, -0.38, 0.04);
+    crier.walker.rig.foreR.add(bell);
     this.extras.push(crier);
 
     // The lamplighter, 16:30–18:30, lamp to lamp with his pole.
@@ -231,11 +231,11 @@ export class Life {
         },
       });
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.6, 4), basic(0x4a3a28));
-    pole.position.set(0, -1.1, 0.04);
+    pole.position.set(0, -0.86, 0.04);
     const wick = new THREE.Mesh(new THREE.SphereGeometry(0.04, 5, 4), new THREE.MeshBasicMaterial({ color: 0xffb050 }));
     wick.position.y = -0.8;
     pole.add(wick);
-    lighter.walker.rig.armR.add(pole);
+    lighter.walker.rig.foreR.add(pole);
     this.extras.push(lighter);
 
     // Drunks, 22:00–01:30, from the Copper Cup to Gull Court, singing.
@@ -253,8 +253,8 @@ export class Life {
         lines: ['Evening. Mind how you go.', 'Move along now.', 'Keep out of Gull Court, if you value your purse.', 'All quiet. Too quiet.'],
       });
     const lantern = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.12, 0.09), new THREE.MeshBasicMaterial({ color: 0xffd080 }));
-    lantern.position.set(0, -0.62, 0.05);
-    constable.walker.rig.armR.add(lantern);
+    lantern.position.set(0, -0.38, 0.05);
+    constable.walker.rig.foreR.add(lantern);
     this.extras.push(constable);
 
     // The funeral of old Sam Pike, the net-mender: day 9, 11:00.

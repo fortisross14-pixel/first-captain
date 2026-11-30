@@ -1,13 +1,15 @@
 import * as THREE from 'three';
+import { withDetail, type Pattern } from './textures';
 
 const cache = new Map<string, THREE.MeshStandardMaterial>();
 
-/** Shared flat-shaded material, cached by colour and options. */
-export function mat(color: number, roughness = 0.9, metalness = 0): THREE.MeshStandardMaterial {
-  const key = `${color}|${roughness}|${metalness}`;
+/** Shared flat-shaded material, cached by colour and options; `pattern` adds surface detail. */
+export function mat(color: number, roughness = 0.9, metalness = 0, pattern?: Pattern): THREE.MeshStandardMaterial {
+  const key = `${color}|${roughness}|${metalness}|${pattern ?? ''}`;
   let m = cache.get(key);
   if (!m) {
     m = new THREE.MeshStandardMaterial({ color, roughness, metalness, flatShading: true });
+    if (pattern) withDetail(m, pattern);
     cache.set(key, m);
   }
   return m;
