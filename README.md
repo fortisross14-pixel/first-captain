@@ -5,10 +5,14 @@ A dark gothic life-sim RPG set in a fictional Victorian London (1871): work, ren
 - Build plan and milestones: [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md)
 - Game dev playbook (principles and checks): [docs/GAME_DEV_PLAYBOOK.md](docs/GAME_DEV_PLAYBOOK.md)
 - Style guide: [docs/STYLE_GUIDE.md](docs/STYLE_GUIDE.md)
-- Latest audit: [docs/AUDIT_2026-11-18.md](docs/AUDIT_2026-11-18.md) · repeat it with `node scripts/audit-metrics.cjs` and the `game-audit` skill
+- Latest audit: [docs/AUDIT_2026-11-30.md](docs/AUDIT_2026-11-30.md) (fun, interaction, navigation) · repeat it with `node scripts/audit-metrics.cjs` and the `game-audit` skill
 - Story and world design: the *Pale Lamps Story Bible* (Claude Docs)
 
-## Current state: M17, Act I in five chapters
+## Current state: M21, new models and a livelier street
+
+People and two signature buildings are now built in Blender (see [docs/MODELS.md](docs/MODELS.md)), and the whole district has brick, slate, tile and cobble surfaces. The street reads at a glance (name tags, moods, story marks), people answer and react with their bodies, little comic scenes play out near you, and goals and the People list can walk you where you need to go. Keyboard: WASD to walk, M map, J journal, B bag, P people, Space speed, Esc close. Audit behind it: [docs/AUDIT_2026-11-30.md](docs/AUDIT_2026-11-30.md).
+
+### Earlier: M17, Act I in five chapters
 
 A prologue (Hester's letter, the train, the white lamp), then Act I in five chapters and six Saltwharf side stories. Every stage has at least two ways through, often gated by skills (talk or fight, friendship or nerve). The journal lists every chapter and story with its requirements, and a Work page with each job's hours, pay and next promotion. See [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md) for M14–M17.
 

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Grid } from '../world/grid';
 import { findPath, smoothPath, type Point } from '../world/pathfinding';
-import { animateRig, createCharacter, type Look, type Rig } from './characterModel';
+import { animateRig, createCharacter, poseReaction, type Look, type Reaction, type Rig } from './characterModel';
 
 const SPEED = 3.0;
 const TURN_RATE = 12;
@@ -16,6 +16,9 @@ export class Player {
   private onArrive: (() => void) | null = null;
   /** Good boots make you quicker. */
   speedMult = 1;
+  private reaction: { kind: Reaction; t: number; len: number } | null = null;
+  /** Game time until which this person has a speech bubble up. */
+  talkingUntil = 0;
 
   constructor(private grid: Grid, look: Look, x: number, z: number) {
     this.rig = createCharacter(look);
@@ -30,6 +33,21 @@ export class Player {
     this.onArrive = null;
     this.position.set(x, z);
     this.rig.root.position.set(x, 0, z);
+  }
+
+  /** Plays a reaction (a laugh, a wave, a stamp of the foot) for `len` seconds. */
+  react(kind: Reaction, len = 2.2): void {
+    this.reaction = { kind, t: 0, len };
+  }
+
+  get reacting(): boolean {
+    return !!this.reaction;
+  }
+
+  /** Lays the current reaction over whatever pose the rig is in. */
+  applyReaction(t: number): void {
+    const r = this.reaction;
+    if (r) poseReaction(this.rig, r.kind, Math.min(1, r.t / r.len), t);
   }
 
   stop(): void {
@@ -96,5 +114,10 @@ export class Player {
     diff = Math.atan2(Math.sin(diff), Math.cos(diff));
     root.rotation.y += diff * Math.min(1, dt * TURN_RATE);
     animateRig(this.rig, this.phase, this.stride, t);
+    if (this.reaction) {
+      this.reaction.t += dt;
+      if (this.reaction.t >= this.reaction.len) this.reaction = null;
+      else this.applyReaction(t);
+    }
   }
 }

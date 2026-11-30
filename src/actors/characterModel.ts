@@ -318,3 +318,116 @@ export function animateRig(rig: Rig, phase: number, stride: number, t: number): 
   rig.body.rotation.y = Math.sin(phase) * 0.06 * stride;
   rig.head.rotation.y = Math.sin(t * 0.5) * 0.15 * (1 - stride) - Math.sin(phase) * 0.05 * stride;
 }
+
+/** Body language: how people react to what just happened. */
+export type Reaction = 'laugh' | 'love' | 'angry' | 'sad' | 'shock' | 'wave' | 'cheer' | 'talk' | 'shrug' | 'nod';
+
+/**
+ * Plays a reaction on top of the walk/idle pose. `k` runs 0 → 1 over the reaction; it eases in
+ * and out at the ends so people settle back into whatever they were doing.
+ */
+export function poseReaction(rig: Rig, kind: Reaction, k: number, t: number): void {
+  const w = Math.min(1, k * 6, (1 - k) * 5);
+  const mix = (o: { rotation: THREE.Euler }, axis: 'x' | 'y' | 'z', v: number) => {
+    o.rotation[axis] += (v - o.rotation[axis]) * w;
+  };
+  switch (kind) {
+    case 'laugh': {
+      const shake = Math.sin(t * 22) * 0.06;
+      mix(rig.head, 'x', -0.45 + shake);
+      mix(rig.body, 'x', -0.12 + Math.sin(t * 11) * 0.05);
+      mix(rig.armL, 'x', -0.7);
+      mix(rig.foreL, 'x', -1.3);
+      mix(rig.armR, 'x', -0.5 + Math.sin(t * 11) * 0.25);
+      mix(rig.foreR, 'x', -1.2);
+      rig.body.position.y += Math.abs(Math.sin(t * 11)) * 0.04 * w;
+      break;
+    }
+    case 'love': {
+      mix(rig.head, 'z', 0.25);
+      mix(rig.head, 'x', 0.12);
+      mix(rig.armL, 'x', -0.55);
+      mix(rig.armR, 'x', -0.55);
+      mix(rig.armL, 'z', 0.25);
+      mix(rig.armR, 'z', -0.25);
+      mix(rig.foreL, 'x', -1.7);
+      mix(rig.foreR, 'x', -1.7);
+      rig.body.position.y += Math.max(0, Math.sin(k * Math.PI * 3)) * 0.07 * w;
+      mix(rig.body, 'y', Math.sin(t * 3) * 0.12);
+      break;
+    }
+    case 'angry': {
+      mix(rig.body, 'x', 0.18);
+      mix(rig.head, 'x', -0.1);
+      mix(rig.head, 'y', Math.sin(t * 14) * 0.25);
+      mix(rig.armL, 'x', -0.35);
+      mix(rig.armR, 'x', -1.9 - Math.sin(t * 10) * 0.35);
+      mix(rig.foreR, 'x', -0.6);
+      mix(rig.foreL, 'x', -1.2);
+      mix(rig.armL, 'z', -0.25);
+      rig.body.position.y -= Math.max(0, Math.sin(t * 10)) * 0.03 * w;
+      break;
+    }
+    case 'sad': {
+      mix(rig.head, 'x', 0.5);
+      mix(rig.body, 'x', 0.12);
+      mix(rig.armL, 'x', 0.1);
+      mix(rig.armR, 'x', 0.1);
+      mix(rig.foreL, 'x', -0.05);
+      mix(rig.foreR, 'x', -0.05);
+      rig.body.position.y -= 0.04 * w;
+      break;
+    }
+    case 'shock': {
+      const jump = Math.max(0, Math.sin(Math.min(1, k * 4) * Math.PI)) * 0.12;
+      rig.body.position.y += jump * w;
+      mix(rig.body, 'x', -0.2);
+      mix(rig.head, 'x', -0.25);
+      mix(rig.armL, 'x', -2.3);
+      mix(rig.armR, 'x', -2.3);
+      mix(rig.armL, 'z', -0.4);
+      mix(rig.armR, 'z', 0.4);
+      mix(rig.foreL, 'x', -0.5);
+      mix(rig.foreR, 'x', -0.5);
+      break;
+    }
+    case 'wave': {
+      mix(rig.armR, 'x', -0.4);
+      mix(rig.armR, 'z', 2.5);
+      mix(rig.foreR, 'z', Math.sin(t * 12) * 0.5);
+      mix(rig.foreR, 'x', -0.3);
+      mix(rig.head, 'z', -0.1);
+      break;
+    }
+    case 'cheer': {
+      mix(rig.armL, 'z', -2.6);
+      mix(rig.armR, 'z', 2.6);
+      mix(rig.foreL, 'x', -0.3);
+      mix(rig.foreR, 'x', -0.3);
+      mix(rig.head, 'x', -0.3);
+      rig.body.position.y += Math.abs(Math.sin(t * 9)) * 0.1 * w;
+      break;
+    }
+    case 'talk': {
+      mix(rig.armR, 'x', -0.7 - Math.sin(t * 5) * 0.35);
+      mix(rig.foreR, 'x', -1.0 + Math.sin(t * 7) * 0.3);
+      mix(rig.armL, 'x', -0.3 + Math.sin(t * 4 + 1) * 0.2);
+      mix(rig.foreL, 'x', -0.8);
+      mix(rig.head, 'x', Math.sin(t * 6) * 0.1);
+      break;
+    }
+    case 'shrug': {
+      mix(rig.armL, 'z', -0.5);
+      mix(rig.armR, 'z', 0.5);
+      mix(rig.foreL, 'x', -1.4);
+      mix(rig.foreR, 'x', -1.4);
+      mix(rig.head, 'z', 0.2);
+      rig.body.position.y += 0.03 * w;
+      break;
+    }
+    case 'nod': {
+      mix(rig.head, 'x', 0.25 + Math.sin(t * 9) * 0.2);
+      break;
+    }
+  }
+}

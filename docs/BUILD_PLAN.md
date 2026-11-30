@@ -311,6 +311,15 @@ Renamed in M13 to match the Story Bible (the Dockers' Brotherhood became the Lam
 - [x] **Rings**: people with a story step or a favour for you ring purple; the person you tap always shows their colour.
 - [x] **Saving**: also saves when the page closes, asks the browser to keep the game's storage, and offers "Save to a file" (Options) and "Load a life from a file" (title screen).
 
+## M21 ✅ New models, and a street you can read and laugh at
+
+- [x] **People built in Blender** (`scripts/models/build_people.py`): a library of 93 parts the game assembles per person in their own colours: tapered frock coats with cut-away tails, lapels and pockets; bodices and bell skirts with pleats; boots with toes and soles; faces with eyes, lids, brows, ears, nose and mouth; six hair styles, beards, caps, top hats, bowlers and poke bonnets. Knees and elbows bend; a cool rim light keeps people readable on the cobbles. About ten draw calls a person.
+- [x] **Buildings**: brick, slate, clay pantiles, granite setts, flagstones, cut stone and plaster painted at start-up and laid by world position on every building and the street, with grime near the pavement. St. Botolph's (tower, clock, belfry, broach spire, buttresses, stained lancets, porch, railings) and the Copper Cup (jettied timber upper floor, oriels, painted frontage, lanterns, hanging copper-cup sign) are modelled in Blender (`scripts/models/build_buildings.py`). See [MODELS.md](MODELS.md).
+- [x] **The punchline shows**: after a joke, a compliment or an insult, they answer out loud in a bubble, with body language (a belly laugh, a blush, a stamp, a shrug), and the narration line shows below. People nearby gasp, laugh or cheer.
+- [x] **Name tags**: the people nearest you, and whoever the mouse is over, show a name (or what they are, for strangers), a mark (story or favour, friend, sweetheart, family, rival) and today's mood (sunny, grumpy, unwell, had a few, low). Hover adds what they're doing. Purple story rings show without the Friends toggle.
+- [x] **Street scenes** (`src/game/scenes.ts`): every minute or two near you, two neighbours play a little comedy: a lovers' tiff and a making-up, Bessa chasing a debt, a gin-soaked serenade, a gull stealing a pie, a slip on the cobbles, a boasting match, a hat that wasn't lost. Neighbours' chats now use their hands and react by how they feel about each other (sweethearts warm, old feuds cold).
+- [x] **Getting about**: "Go" on any goal walks you to the place or person (out of a building first if need be); "Find" on everyone in the People list; WASD or the arrows walk; M map, J journal, B bag, P people, Space time speed, Esc closes. Bubbles follow their speaker; people wave as they greet you, and go back to their day when you say Goodbye.
+
 ## Next
 
 The next districts (Lantern Market, then Mayfield) and Act II, "The Social Season"; businesses.

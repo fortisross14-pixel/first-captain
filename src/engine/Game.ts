@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { Npc } from '../actors/Npc';
 import { Player } from '../actors/Player';
-import { createCharacter, type Look, type Rig } from '../actors/characterModel';
+import { createCharacter, type Look, type Reaction, type Rig } from '../actors/characterModel';
+import { Tags, type TagInfo, type TagMark, type TagMood } from '../ui/Tags';
+import { SCENES, type SceneDef } from '../game/scenes';
 import { GRADE_INFO, JOBS, autopilotGrade, dayIndex, gradeFor, minuteOfDay, weekday, type Grade } from '../game/jobs';
 import { addNeed, simulateNeeds } from '../game/needs';
 import { AUTHORED_RESIDENTS, RESIDENTS, stopAt, type Resident, type Stop } from '../game/residents';
@@ -22,7 +24,7 @@ import { ASKS, LOST_ZONES, PLACE_NAMES, READ_LETTERS, type Quest } from '../game
 import { ACTIVITY_TEXT, AMBIENT, CONFUSED_LINES, GENERIC, SICK_LINES, conversation } from '../game/talk';
 import { EVICTION_DAY, FUNERAL_DAY, Life, VANE_DONE, VANE_START } from './Life';
 import {
-  DAILY_LIMIT, INTERACTIONS, canRomance, interact, knownTraits, newRelation, relationLabel, type Interaction, type Relation,
+  DAILY_LIMIT, INTERACTIONS, canRomance, interact, knownTraits, newRelation, relationLabel, replyLine, type Interaction, type Relation,
 } from '../game/social';
 import { HOT_ZONES, NOTORIOUS, ZONES, dangerAt, zoneAt } from '../game/danger';
 import { CHAMPION_TITLE, FIGHT_NIGHT, LADDER, type Bout } from '../game/fightnight';
@@ -122,7 +124,7 @@ export class Game {
   private readonly doorIcons: { sprite: THREE.Sprite; y: number; loc: LocationId; place: string; to: [LocationId, string] }[] = [];
   private ambientTimer = 4;
   private chatTimer = 12;
-  private chat: { a: Npc; b: Npc; lines: [string, string][]; i: number; t: number; spread: import('../game/world').Fact | null } | null = null;
+  private chat: { a: Npc; b: Npc; lines: [string, string][]; i: number; t: number; spread: import('../game/world').Fact | null; tone: 'warm' | 'cold' | 'plain' } | null = null;
   private askTimer = 20;
   private shadowTimer = 0;
   private headline: string | null = null;
@@ -216,8 +218,20 @@ export class Game {
       this.updateRings();
     };
     this.hud.onClosed = () => this.save();
+    // Saying goodbye lets them get on with their day (with a little wave).
+    this.hud.onPieClosed = () => {
+      if (this.busy || this.dialogue.open) return;
+      for (const n of [...this.npcs, ...this.patrons]) {
+        if (!n.held) continue;
+        n.held = false;
+        n.release();
+        n.walker.react('wave', 1.2);
+      }
+    };
     this.hud.onInstall = () => void runInstall().then(() => { if (!installPrompt && !isIOSInstallable()) this.hud.toast('Use your browser menu: "Install app" or "Add to Home Screen".', 4000); });
     this.hud.onMap = (v) => this.openMap(v);
+    this.hud.goalRoute = (t) => !!this.goalTarget(t);
+    this.hud.onGoal = (t) => this.goToGoal(t);
     const soundLabel = () => `Sound: ${this.sound.enabled ? 'on' : 'off'}`;
     const qualityLabel = (q: string) => `Graphics: ${q}`;
     this.hud.setSettingLabels(soundLabel(), qualityLabel(this.quality));
@@ -258,7 +272,7 @@ export class Game {
       const st = this.locations[`int:${def.id}`].places.find((p) => p.id === 'stairs');
       if (st) icon(`int:${def.id}`, 'up', st.faceTo.x, 2.1, 2.3, 'stairs', ['hesterRoom', 'door']);
     }
-    new Input(this.renderer.domElement, (x, y) => this.tap(x, y), (f) => this.rig.zoomBy(f));
+    new Input(this.renderer.domElement, (x, y) => this.tap(x, y), (f) => this.rig.zoomBy(f), (x, y) => this.hover(x, y));
 
     window.addEventListener('resize', () => this.resize());
     document.addEventListener('visibilitychange', () => {
@@ -887,6 +901,225 @@ export class Game {
     );
   }
 
+  // --- Reading the street: name tags, moods, hover, body language ---------------
+
+  private tags: Tags | null = null;
+  private tagList: TagInfo[] = [];
+  private tagNpcs = new Map<string, Npc>();
+  private tagTimer = 0;
+  private hoverNpc: Npc | null = null;
+  private hoverAt: { x: number; y: number } | null = null;
+  private hoverTimer = 0;
+
+  /** A walker's head (or any height) on screen, in CSS pixels. */
+  private screenOf(w: Player, h = 1.95): { x: number; y: number } | null {
+    if (!w.rig.root.visible) return null;
+    const v = new THREE.Vector3(w.position.x, h, w.position.y).project(this.rig.camera);
+    if (Math.abs(v.x) > 1.15 || Math.abs(v.y) > 1.15) return null;
+    return { x: (v.x * 0.5 + 0.5) * window.innerWidth, y: (-v.y * 0.5 + 0.5) * window.innerHeight };
+  }
+
+  /** A live anchor for a bubble that should follow someone. */
+  private anchor(w: Player, h = 1.95): () => { x: number; y: number } | null {
+    // While someone has a bubble up, their name tag steps aside.
+    w.talkingUntil = this.elapsed + 3.4;
+    return () => this.screenOf(w, h);
+  }
+
+  /** Today's mood, per person: a little up or down, the same all day. */
+  private moodOf(id: string): number {
+    const s = this.state!;
+    const seed = Math.sin((dayIndex(s.minutes) + 1) * 12.9898 + id.length * 78.233) * 43758.5453;
+    return ((seed - Math.floor(seed)) - 0.5) * 0.2;
+  }
+
+  private moodTag(n: Npc): TagMood {
+    const s = this.state!;
+    if (n.act === 'sick' || (s.life.sick[n.res.id] ?? -1) >= dayIndex(s.minutes)) return 'ill';
+    if (n.act === 'confused') return 'sad';
+    if (n.act === 'drink' && (this.clock.hour >= 19 || this.clock.hour < 2)) return 'tipsy';
+    const m = this.moodOf(n.res.id);
+    return m > 0.055 ? 'sunny' : m < -0.055 ? 'grumpy' : null;
+  }
+
+  private markOf(id: string): TagMark {
+    const s = this.state!;
+    if (this.storyIds.has(id)) return 'story';
+    if (s.family.spouse === id || s.family.children.includes(id)) return 'family';
+    const r = s.relations?.[id];
+    if (!r?.met) return null;
+    if (r.rivalry >= 25 && r.rivalry > r.friendship) return 'rival';
+    if (r.romance >= 30) return 'love';
+    if (r.friendship >= 30) return 'friend';
+    return null;
+  }
+
+  /** The people you can see and tap where you are now. */
+  private peopleHere(): Npc[] {
+    if (this.location.id === 'saltwharf') return this.npcs.filter((n) => n.visible);
+    const keeper = this.location.id.startsWith('int:') ? this.keepers.get(this.location.id.slice(4)) : undefined;
+    return [...this.homeNpcs, ...this.patrons, ...(keeper ? [keeper] : [])].filter((n) => n.visible && n.walker.rig.root.parent === this.location.scene);
+  }
+
+  /** Tags over the nearest people (and whoever the pointer is on), rebuilt a few times a second. */
+  private updateTags(dt: number): void {
+    if (!this.tags) {
+      const host = document.querySelector('.hud') as HTMLElement | null;
+      if (!host) return;
+      this.tags = new Tags(host);
+    }
+    const quiet = this.mode !== 'play' || this.busy || this.dialogue.open || this.hud.blocking || !!this.decor || !this.player;
+    if (quiet) {
+      this.tags.clear();
+      return;
+    }
+    this.tagTimer -= dt;
+    if (this.tagTimer <= 0) {
+      this.tagTimer = 0.25;
+      const s = this.state!;
+      const p = this.player!.position;
+      const near = this.peopleHere()
+        .map((n) => ({ n, d: Math.hypot(n.walker.position.x - p.x, n.walker.position.y - p.y) }))
+        .filter((x) => x.n === this.hoverNpc || (x.n.walker.talkingUntil < this.elapsed && (
+          x.d < (s.relations?.[x.n.res.id]?.met ? 7.5 : 4.5) || (this.storyIds.has(x.n.res.id) && x.d < 14))))
+        .sort((a, b) => a.d - b.d)
+        .slice(0, 7);
+      if (this.hoverNpc && !near.some((x) => x.n === this.hoverNpc) && this.hoverNpc.visible) near.push({ n: this.hoverNpc, d: 0 });
+      this.tagNpcs.clear();
+      this.tagList = near.map(({ n }) => {
+        const met = s.relations?.[n.res.id]?.met;
+        const role = n.res.role.split(/,| and | at | of /)[0];
+        this.tagNpcs.set(n.res.id, n);
+        return {
+          key: n.res.id,
+          name: met ? this.short(n.res.id) : role,
+          mark: this.markOf(n.res.id),
+          mood: this.moodTag(n),
+          doing: n.walker.moving ? 'walking' : n.act ? ACTIVITY_TEXT[n.act] : 'standing about',
+          hover: n === this.hoverNpc,
+        };
+      });
+    }
+    this.tags.show(this.tagList, (k) => {
+      const n = this.tagNpcs.get(k);
+      return n ? this.screenOf(n.walker, (n.res.look.hat === 'top' ? 2.3 : 2.05) * (n.res.look.age !== undefined && n.res.look.age < 1 ? 0.75 : 1)) : null;
+    });
+  }
+
+  // --- Laptop keys -------------------------------------------------------------
+
+  private readonly keysDown = new Set<string>();
+  private keyStep = 0;
+  private keysBound = false;
+
+  /** WASD or the arrows walk; M map, J journal, B bag, P people, Space time speed, Esc closes. */
+  private bindKeys(): void {
+    if (this.keysBound) return;
+    this.keysBound = true;
+    const typing = (e: KeyboardEvent) => (e.target as HTMLElement)?.closest?.('input, textarea, select');
+    window.addEventListener('keydown', (e) => {
+      if (typing(e) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+        if (this.mode === 'play') e.preventDefault();
+        this.keysDown.add(k);
+        return;
+      }
+      if (this.mode !== 'play' || e.repeat) return;
+      const click = (sel: string) => {
+        const b = document.querySelector(sel) as HTMLElement | null;
+        if (b && b.offsetParent !== null) b.click();
+      };
+      if (k === 'escape') {
+        for (const sel of ['.list-close', '.map-close', '.close-journal']) click(sel);
+        this.hud.hidePlace();
+      } else if (this.dialogue.open || this.busy) return;
+      else if (k === 'm') click('.map-btn');
+      else if (k === 'j') click('.journal-btn');
+      else if (k === 'b') click('.bag-btn');
+      else if (k === 'p') click('.people-btn');
+      else if (k === ' ') {
+        e.preventDefault();
+        click('.tok.speed');
+      }
+    });
+    window.addEventListener('keyup', (e) => this.keysDown.delete(e.key.toLowerCase()));
+    window.addEventListener('blur', () => this.keysDown.clear());
+  }
+
+  private updateKeys(dt: number): void {
+    this.bindKeys();
+    if (!this.keysDown.size || this.mode !== 'play' || this.busy || this.dialogue.open || this.hud.blocking || !this.player) return;
+    this.keyStep -= dt;
+    if (this.keyStep > 0) return;
+    this.keyStep = 0.12;
+    // The camera looks south from over the river: up the screen is +z, right is -x.
+    const k = this.keysDown;
+    const dz = (k.has('w') || k.has('arrowup') ? 1 : 0) - (k.has('s') || k.has('arrowdown') ? 1 : 0);
+    const dx = (k.has('a') || k.has('arrowleft') ? 1 : 0) - (k.has('d') || k.has('arrowright') ? 1 : 0);
+    if (!dx && !dz) return;
+    const c = this.player.cell;
+    for (const n of [2, 1]) {
+      const t = { x: c.x + dx * n, z: c.z + dz * n };
+      if (this.location.grid.isWalkable(t.x, t.z) && this.player.walkTo(t)) {
+        this.hud.hidePlace();
+        return;
+      }
+    }
+    this.player.faceToward({ x: this.player.position.x + dx, z: this.player.position.y + dz });
+  }
+
+  /** Mouse over the street: who is under the pointer (laptops and tablets with a mouse). */
+  private hover(x: number, y: number): void {
+    this.hoverAt = { x, y };
+  }
+
+  private updateHover(dt: number): void {
+    this.hoverTimer -= dt;
+    if (this.hoverTimer > 0 || !this.hoverAt || this.mode !== 'play') return;
+    this.hoverTimer = 0.1;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((this.hoverAt.x - rect.left) / rect.width) * 2 - 1, -((this.hoverAt.y - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.rig.camera);
+    const vis = this.peopleHere();
+    const hit = this.raycaster.intersectObjects(vis.map((n) => n.walker.rig.root), true)[0];
+    let o: THREE.Object3D | null = hit?.object ?? null;
+    while (o && !o.userData.npcId) o = o.parent;
+    const npc = o ? vis.find((n) => n.res.id === o!.userData.npcId) ?? null : null;
+    if (npc !== this.hoverNpc) {
+      this.hoverNpc = npc;
+      this.tagTimer = 0;
+    }
+    let pointer = !!npc;
+    if (!pointer) {
+      const solid = this.location.tappables.filter((t) => !this.faded.has(t) && t.visible);
+      pointer = this.raycaster.intersectObjects(solid, true).length > 0;
+    }
+    this.renderer.domElement.style.cursor = pointer ? 'pointer' : '';
+  }
+
+  /** Someone reacts out loud: a bubble that follows them, and the body language to go with it. */
+  private say(n: Npc | Player, name: string, text: string, react?: Reaction, ms = 3200): void {
+    const w = n instanceof Npc ? n.walker : n;
+    if (react) w.react(react, Math.min(3, ms / 1000));
+    const at = this.screenOf(w);
+    if (!at) return;
+    this.hud.bubble(name, text, at.x, at.y, this.anchor(w), ms);
+  }
+
+  /** People nearby see what just happened and react: a gasp at a fight, a cheer at a kindness. */
+  private bystanders(kind: 'shock' | 'cheer' | 'laugh', except: Npc[] = [], lines: string[] = []): void {
+    if (this.location.id !== 'saltwharf' || !this.player) return;
+    const p = this.player.position;
+    const near = this.npcs.filter((n) => n.visible && !except.includes(n) && !n.held && Math.hypot(n.walker.position.x - p.x, n.walker.position.y - p.y) < 6);
+    near.slice(0, 4).forEach((n, i) => {
+      setTimeout(() => {
+        n.walker.react(kind, 1.8);
+        if (i === 0 && lines.length) this.say(n, this.short(n.res.id), lines[Math.floor(Math.random() * lines.length)]);
+      }, 250 + i * 180);
+    });
+  }
+
   // --- Relationship rings: who's a friend, at a glance --------------------------
 
   private relOn = false;
@@ -911,12 +1144,8 @@ export class Game {
 
   private updateRings(): void {
     const all = [...this.npcs, ...this.patrons, ...this.keepers.values()];
-    const held = all.filter((n) => n.held);
-    if (!this.relOn && !held.length) {
-      for (const m of this.rings.values()) m.visible = false;
-      return;
-    }
     // Who has a story step or a favour for you (purple), refreshed every couple of seconds.
+    // These rings always show, whether or not the Friends toggle is on.
     if (this.elapsed - this.storyAt > 2 && this.state) {
       this.storyAt = this.elapsed;
       this.storyIds = new Set([
@@ -942,7 +1171,7 @@ export class Game {
       this.ringTex = new THREE.CanvasTexture(cv);
     }
     for (const n of all) {
-      if (!this.relOn && !n.held) {
+      if (!this.relOn && !n.held && !this.storyIds.has(n.res.id)) {
         const old = this.rings.get(n);
         if (old) old.visible = false;
         continue;
@@ -1814,6 +2043,7 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
       this.greetings();
       this.ambient(dt);
       this.updateChat(dt);
+      this.updateScene(dt);
       this.updateAsking(dt);
     }
   }
@@ -1897,11 +2127,11 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
   }
 
   /** A speech bubble over a point in the street. */
-  private bubbleAt(x: number, z: number, name: string, text: string): void {
+  private bubbleAt(x: number, z: number, name: string, text: string, who?: Player): void {
     if (this.location.id !== 'saltwharf' || this.mode !== 'play') return;
     const pos = new THREE.Vector3(x, 1.8, z).project(this.rig.camera);
     if (Math.abs(pos.x) > 1.1 || Math.abs(pos.y) > 1.1) return;
-    this.hud.bubble(name, text, (pos.x * 0.5 + 0.5) * window.innerWidth, (-pos.y * 0.5 + 0.5) * window.innerHeight);
+    this.hud.bubble(name, text, (pos.x * 0.5 + 0.5) * window.innerWidth, (-pos.y * 0.5 + 0.5) * window.innerHeight, who ? this.anchor(who) : undefined);
   }
 
   private dist(n: Npc): number {
@@ -1921,7 +2151,113 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
     const pool = act === 'sick' ? SICK_LINES : act === 'confused' ? CONFUSED_LINES : act === 'preach' && this.state!.strike ? ['Fair pay for fair work!', 'Don\'t cross the line, mate!', 'Out! Out! All out!'] : AMBIENT[n.res.id]?.[act] ?? AMBIENT[n.res.id]?.['*'] ?? GENERIC[act];
     if (!pool?.length) return;
     const met = this.state!.relations?.[n.res.id]?.met;
-    this.bubbleAt(n.walker.position.x, n.walker.position.y, met ? this.short(n.res.id) : '', pool[Math.floor(Math.random() * pool.length)]);
+    this.bubbleAt(n.walker.position.x, n.walker.position.y, met ? this.short(n.res.id) : '', pool[Math.floor(Math.random() * pool.length)], n.walker);
+  }
+
+  // --- Street scenes: little comedies to watch -------------------------------------
+
+  private scene: { def: SceneDef; cast: [Npc, Npc]; i: number; t: number } | null = null;
+  private sceneTimer = 45;
+  private scenesSeen: string[] = [];
+
+  private updateScene(dt: number): void {
+    const s = this.state!;
+    const sc = this.scene;
+    if (sc) {
+      if (sc.cast.some((n) => n.held || !n.visible)) {
+        this.endScene();
+        return;
+      }
+      sc.t -= dt;
+      if (sc.t > 0 || sc.cast[1].walker.moving) return;
+      const step = sc.def.steps[sc.i];
+      if (!step) {
+        this.endScene();
+        return;
+      }
+      const [a, b] = sc.cast;
+      if (sc.i === 0) {
+        a.walker.faceToward({ x: b.walker.position.x, z: b.walker.position.y });
+        b.walker.faceToward({ x: a.walker.position.x, z: a.walker.position.y });
+      }
+      const me = sc.cast[step.who];
+      const other = sc.cast[1 - step.who];
+      if (step.say) {
+        const text = step.say.replace('{a}', this.first(a.res.id)).replace('{b}', this.first(b.res.id)).replace('{me}', s.character.first);
+        this.say(me, this.short(me.res.id), text, step.react, 3000);
+      } else if (step.react) me.walker.react(step.react, 2.4);
+      if (step.other) setTimeout(() => other.walker.react(step.other!, 1.8), 700);
+      if (step.crowd) setTimeout(() => this.bystanders(step.crowd!, sc.cast), 600);
+      if (step.leave) {
+        const c = me.walker.cell;
+        const away = [[4, 0], [-4, 0], [0, 3], [0, -3], [3, 3], [-3, -3]].map(([dx, dz]) => ({ x: c.x + dx, z: c.z + dz })).find((q) => this.location.grid.isWalkable(q.x, q.z));
+        if (away) {
+          me.walker.speedMult = step.leave === 'run' ? 1.9 : 1.25;
+          me.walker.walkTo(away, () => {
+            me.walker.speedMult = 1;
+          });
+        }
+      }
+      sc.i++;
+      sc.t = step.wait ?? 2.9;
+      return;
+    }
+    this.sceneTimer -= dt;
+    if (this.sceneTimer > 0 || this.chat) return;
+    this.sceneTimer = 55 + Math.random() * 50;
+    const idle = this.npcs.filter((n) => n.idle && this.dist(n) < 10 && n.act !== 'sick' && n.act !== 'confused' && n !== this.asking?.npc);
+    if (idle.length < 2) return;
+    const hour = this.clock.hour;
+    const pairs: [Npc, Npc][] = [];
+    for (const x of idle) for (const y of idle) if (x !== y && Math.hypot(x.walker.position.x - y.walker.position.x, x.walker.position.y - y.walker.position.y) < 9) pairs.push([x, y]);
+    const options: { def: SceneDef; cast: [Npc, Npc] }[] = [];
+    for (const def of SCENES) {
+      if (def.hours && (hour < def.hours[0] || hour >= def.hours[1])) continue;
+      if (this.scenesSeen.slice(-4).includes(def.id)) continue;
+      const fit = pairs.filter(([x, y]) =>
+        def.cast === 'couple' ? this.pairTone(x.res.id, y.res.id) === 'warm' && s.people.find((p) => p.id === x.res.id)?.spouse === y.res.id || s.people.find((p) => p.id === x.res.id)?.courting?.with === y.res.id
+        : def.cast === 'any' ? true
+        : x.res.id === def.cast.first);
+      if (fit.length) options.push({ def, cast: fit[Math.floor(Math.random() * fit.length)] });
+    }
+    if (!options.length) return;
+    const pick = options[Math.floor(Math.random() * options.length)];
+    const [a, b] = pick.cast;
+    // The second walks over to the first, then the scene plays.
+    const ca = a.walker.cell;
+    const spot = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dz]) => ({ x: ca.x + dx, z: ca.z + dz })).find((q) => this.location.grid.isWalkable(q.x, q.z));
+    if (!spot) return;
+    a.visiting = true;
+    a.walker.stop();
+    if (!b.visit(spot, () => undefined)) {
+      a.release();
+      return;
+    }
+    this.scenesSeen.push(pick.def.id);
+    this.scene = { def: pick.def, cast: [a, b], i: 0, t: 0.8 };
+  }
+
+  private endScene(): void {
+    const sc = this.scene;
+    if (!sc) return;
+    for (const n of sc.cast) if (!n.held) n.release();
+    this.scene = null;
+    // A good show lifts the spirits of whoever watched it.
+    if (this.player && sc.cast.some((n) => this.dist(n) < 8)) addNeed(this.state!.needs, 'social', 2);
+  }
+
+  /** Old grudges on the street, so some chats turn sour where you can see it. */
+  private static readonly FEUDS = [['bessa', 'silas'], ['pell', 'moss'], ['grubb', 'lizzie'], ['rudd', 'nell'], ['mag', 'quill'], ['grubb', 'hannah']];
+
+  /** How two neighbours feel about each other: sweethearts and friends are warm, feuds are cold. */
+  private pairTone(a: string, b: string): 'warm' | 'cold' | 'plain' {
+    const s = this.state!;
+    const pa = s.people.find((p) => p.id === a);
+    if (pa && (pa.spouse === b || pa.courting?.with === b)) return 'warm';
+    if (Game.FEUDS.some(([x, y]) => (x === a && y === b) || (x === b && y === a))) return 'cold';
+    if (this.moodOf(a) < -0.06 && this.moodOf(b) < -0.06) return 'cold';
+    if (Object.values(CIRCLES).some((cl) => cl.includes(a) && cl.includes(b))) return 'warm';
+    return 'plain';
   }
 
   /** Neighbours stop and talk to each other; if you're close you overhear, and news moves. */
@@ -1946,7 +2282,11 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
       }
       const [who, text] = c.lines[c.i];
       const n = who === c.a.res.id ? c.a : c.b;
-      this.bubbleAt(n.walker.position.x, n.walker.position.y, this.short(who), text);
+      const other = n === c.a ? c.b : c.a;
+      this.bubbleAt(n.walker.position.x, n.walker.position.y, this.short(who), text, n.walker);
+      // Talk with the hands; the listener answers with their face, by how they feel about the speaker.
+      n.walker.react(/!$/.test(text) ? 'cheer' : /\?$/.test(text) ? 'shrug' : 'talk', 2.4);
+      setTimeout(() => other.walker.react(c.tone === 'warm' ? (Math.random() < 0.5 ? 'laugh' : 'love') : c.tone === 'cold' ? 'angry' : 'nod', 1.6), 900);
       c.i++;
       c.t = 3.0;
       if (c.i === 1 && c.spread && !c.spread.knowers.includes(c.b.res.id)) {
@@ -1989,7 +2329,7 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
       b.release();
       return;
     }
-    this.chat = { a, b, lines: conv.lines, i: 0, t: 0.4, spread: conv.spreads };
+    this.chat = { a, b, lines: conv.lines, i: 0, t: 0.4, spread: conv.spreads, tone: this.pairTone(a.res.id, b.res.id) };
   }
 
   private endChat(): void {
@@ -2079,7 +2419,8 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
       const pos = new THREE.Vector3(n.walker.position.x, 1.8, n.walker.position.y).project(this.rig.camera);
       const x = (pos.x * 0.5 + 0.5) * window.innerWidth;
       const y = (-pos.y * 0.5 + 0.5) * window.innerHeight;
-      this.hud.bubble(this.short(n.res.id), lines[Math.floor(Math.random() * lines.length)], x, y);
+      this.hud.bubble(this.short(n.res.id), lines[Math.floor(Math.random() * lines.length)], x, y, this.anchor(n.walker));
+      n.walker.react(r.rivalry >= 25 ? 'angry' : 'wave', 1.8);
       if (r.rivalry >= 25) addNeed(s.needs, 'social', -3);
       else addNeed(s.needs, 'social', 2);
       if (r.friendship >= 60 && Math.random() < 0.3) {
@@ -4402,12 +4743,11 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
     const s = this.state!;
     const r = this.rel(npc.res.id);
     r.today++;
-    // Mood varies by person and day.
-    const seed = Math.sin((dayIndex(s.minutes) + 1) * 12.9898 + npc.res.id.length * 78.233) * 43758.5453;
+    // Mood varies by person and day (the same one the name tag shows).
     // A good coat, and clean linen from Hannah, help first impressions.
     const before = { f: r.friendship, ro: r.romance };
     const dress = this.dressBonus(npc.res.id) + (this.friend('hannah') ? 0.04 : 0) + (this.usedToday('mirror') ? 0.06 : 0);
-    const mood = ((seed - Math.floor(seed)) - 0.5) * 0.2 + dress;
+    const mood = this.moodOf(npc.res.id) + dress;
     // Favours cost something: half an hour and some sweat, or two pennies.
     if (i.id === 'help') {
       this.markUsed(`help:${npc.res.id}`);
@@ -4435,13 +4775,25 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
     };
     const me = head(this.player!);
     const them = head(npc.walker);
-    this.hud.iconBubble(me.x, me.y, i.id, 'mine');
+    this.hud.iconBubble(me.x, me.y, i.id, 'mine', this.anchor(this.player!));
+    this.player!.react(i.id === 'gift' || i.id === 'treat' ? 'nod' : i.id === 'insult' ? 'angry' : 'talk', 1.1);
     sfx('click');
     await new Promise((r2) => setTimeout(r2, 650));
     const mood2 = out.success ? (out.liked ? 'love' : 'good') : out.disliked ? 'angry' : 'bad';
-    this.hud.iconBubble(them.x, them.y, mood2, mood2 === 'love' || mood2 === 'good' ? 'good' : 'bad');
+    this.hud.iconBubble(them.x, them.y, mood2, mood2 === 'love' || mood2 === 'good' ? 'good' : 'bad', this.anchor(npc.walker));
     sfx(out.success ? 'chime' : 'bad');
-    await new Promise((r2) => setTimeout(r2, 500));
+    // Body language first, then they say it out loud: the punchline you came for.
+    const body: Reaction = out.success
+      ? (i.id === 'joke' ? 'laugh' : i.id === 'flirt' || i.id === 'compliment' || out.liked ? 'love' : i.id === 'gift' || i.id === 'treat' || i.id === 'help' ? 'cheer' : 'nod')
+      : (out.disliked || i.id === 'insult' ? 'angry' : i.id === 'joke' ? 'shrug' : 'sad');
+    npc.walker.react(body, 2.4);
+    const reply = replyLine(i.id, out.success, out.liked, out.disliked);
+    if (reply) this.say(npc, this.short(npc.res.id), reply, undefined, 3400);
+    // The street sees it too.
+    if (i.id === 'insult') this.bystanders('shock', [npc], ['Ooh!', 'Did you hear that?', 'Oi! Language!']);
+    else if (out.success && i.id === 'joke' && out.liked) this.bystanders('laugh', [npc]);
+    else if (out.success && (i.id === 'gift' || i.id === 'treat')) this.bystanders('cheer', [npc], ['Aww.', 'Generous!']);
+    await new Promise((r2) => setTimeout(r2, 700));
     let k = 0;
     for (const [m, v] of Object.entries(out.changes)) {
       if (!v || Math.abs(v) < 0.5) continue;
@@ -4453,11 +4805,73 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
     if (out.liked) r.likes = [...new Set([...(r.likes ?? []), i.id])];
     if (out.disliked) r.dislikes = [...new Set([...(r.dislikes ?? []), i.id])];
     if (out.liked || out.disliked) this.hud.floater(out.disliked ? 'They didn\'t like that' : out.success ? 'They liked that' : 'Not today', them.x, them.y - 10 - k * 22, out.disliked || !out.success ? 'loss' : 'gain');
-    if (xp.length) this.hud.toast(xp.join(' '), 2500);
+    this.hud.toast(xp.length ? `${out.text} ${xp.join(' ')}` : out.text, 3200);
     await new Promise((r2) => setTimeout(r2, 900));
     if (before.f < 30 && r.friendship >= 30) await this.hud.celebrate('friend', 'A new friend', npc.res.name, VOICES[npc.res.id].perk.replace(/^Friend: /, ''));
     if (before.ro < 30 && r.romance >= 30) await this.hud.celebrate('friend', 'Courting', npc.res.name, 'You can walk by the river together now.');
     if (npc.held) this.showPerson(npc);
+  }
+
+  /** Places named in goals, and where they are. */
+  private static readonly GOAL_PLACES: [RegExp, string][] = [
+    [/Dock Hiring Office|Dock Office|the docks/i, 'dockoffice'], [/Copper Cup|the Cup\b/i, 'coppercup'], [/Pell's Chandlery|Chandlery/i, 'hester'],
+    [/Rag & Bone/i, 'clothier'], [/Moss|pawn/i, 'pawnbroker'], [/Warehouse|Bellamy/i, 'warehouse'], [/St\.? Botolph|church/i, 'church'],
+    [/market/i, 'market'], [/boxing|Fight Night/i, 'boxing'], [/Gull Court/i, 'tenements'], [/your room|your bed|Rent on/i, 'home'],
+  ];
+
+  /** What a goal points at: a person to walk up to, or a place to walk to. */
+  private goalTarget(text: string): { person: string } | { place: string } | null {
+    const s = this.state;
+    if (!s) return null;
+    const fav = text.startsWith('Favour:') ? s.quests.find((q) => !q.done && text.includes(q.text)) : undefined;
+    if (fav?.who) return { person: fav.who };
+    if (/^Befriend|ask Father Hale|collect the Kin/i.test(text)) {
+      const r = RESIDENTS.find((p) => new RegExp(`\\b(${this.first(p.id)}|${this.short(p.id).replace('.', '\\.')})\\b`).test(text));
+      if (r) return { person: r.id };
+    }
+    for (const [re, id] of Game.GOAL_PLACES) {
+      if (!re.test(text)) continue;
+      return { place: id === 'home' ? HOMES_TO_LET[this.residence()].building : id };
+    }
+    return null;
+  }
+
+  /** "Go" on a goal: walk there (stepping out into the street first if need be). */
+  private goToGoal(text: string): void {
+    const t = this.goalTarget(text);
+    if (!t) return;
+    if ('person' in t) {
+      this.findPerson(t.person);
+      return;
+    }
+    const walk = () => {
+      const pl = this.location.places.find((p) => p.id === t.place);
+      if (pl) this.goToPlace(pl);
+    };
+    if (this.location.id === 'saltwharf') return walk();
+    if (this.location.id.startsWith('int:') && this.location.id.slice(4) === t.place) {
+      this.hud.toast('You are already here.', 1800);
+      return;
+    }
+    const from = this.location.id === 'hesterRoom' ? HOMES_TO_LET[this.residence()].building : this.location.id.slice(4);
+    void this.goTo('saltwharf', from).then(walk);
+  }
+
+  /** "Find" in the People list: walk over if they're here, otherwise say where they are. */
+  private findPerson(id: string): void {
+    const here = this.peopleHere().find((n) => n.res.id === id);
+    this.hud.closeList();
+    if (here) {
+      this.approach(here);
+      return;
+    }
+    const l = this.lifeOf(id);
+    const n = this.npcs.find((x) => x.res.id === id);
+    if (n?.visible && this.location.id !== 'saltwharf') {
+      this.hud.toast(`${this.first(id)} is out in the street. Step outside to find them.`, 3600);
+      return;
+    }
+    this.hud.toast(`${this.first(id)}: ${l.now}`, 3600);
   }
 
   private openContacts(): void {
@@ -4470,16 +4884,14 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
       const traits = knownTraits(p, r);
       const l = this.lifeOf(p.id);
       const heard = knowledgeOf(s, p.id, (id) => this.nameOf(id));
+      // Capped: where they are now first, then who they are and where you stand. More on their card.
       const lines = [
-        `${p.role}${l.age !== null ? ` · ${l.age}` : ''}${traits.length ? ` · ${traits.join(', ')}` : ''}`,
-        `Works: ${l.work} · Lives: ${l.home} · Usually: ${l.haunt}`,
         `Now: ${l.now}`,
-        ...(l.family.length ? [l.family.join('; ')] : []),
-        `Friendship ${Math.round(r.friendship)} · Romance ${Math.round(r.romance)} · Rivalry ${Math.round(r.rivalry)} · Business ${Math.round(r.business)}${r.seen !== undefined && dayIndex(s.minutes) - r.seen > 3 ? ' · fading, go and see them' : ''}`,
-        ...(heard.length ? [`They ${heard.slice(0, 2).join('; ')}`] : []),
-        r.friendship >= 30 ? VOICES[p.id].perk : `At Friend (30): ${VOICES[p.id].perk.replace(/^Friend: /, '')}`,
+        `${p.role}${l.age !== null ? ` · ${l.age}` : ''}${traits.length ? ` · ${traits.join(', ')}` : ''}`,
+        `Friendship ${Math.round(r.friendship)} · Romance ${Math.round(r.romance)} · Rivalry ${Math.round(r.rivalry)}${r.seen !== undefined && dayIndex(s.minutes) - r.seen > 3 ? ' · fading, go and see them' : ''}`,
+        ...(heard.length ? [`They ${heard[0]}`] : []),
       ];
-      return { label: `${p.name} · ${relationLabel(r)}`, sub: lines.join('\n'), actions: [] };
+      return { label: `${p.name} · ${relationLabel(r)}`, sub: lines.join('\n'), actions: [{ label: 'Find', onClick: () => this.findPerson(p.id) }] };
     });
     if (rows.length === 0) rows.push({ label: 'You know nobody yet.', sub: 'Tap people in the street to talk to them. Ask about their life to learn where to find them.', actions: [] });
     const total = s.people.filter((p) => p.alive).length;
@@ -5967,6 +6379,7 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
     this.sound.setAmbience(this.mode === 'play' ? this.clock.hour : 21, this.location.id !== 'saltwharf', document.querySelector('.minigame') !== null, this.mode === 'play' && this.state?.weather === 'rain');
 
     if (this.mode === 'title') {
+      this.tags?.clear();
       this.location.update(20.8, this.elapsed);
       this.rig.update(dt, 16 + Math.sin(this.elapsed * 0.08) * 9, 12);
       this.renderer.render(this.location.scene, this.rig.camera);
@@ -6056,6 +6469,10 @@ ${h.blurb}` }, ['Take it', 'Not yet']);
     }
     this.rig.update(dt, player.position.x, player.position.y + this.location.camera.offsetZ);
     this.location.focus?.(player.position.x, player.position.y);
+    this.updateKeys(dt);
+    this.updateHover(dt);
+    this.updateTags(dt);
+    this.hud.tickBubbles();
     this.ringTimer -= dt;
     if (this.ringTimer <= 0) {
       this.ringTimer = 0.4;

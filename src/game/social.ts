@@ -184,3 +184,27 @@ export function relationLabel(r: Relation): string {
 export function knownTraits(p: Person, r: Relation): string[] {
   return p.traits.filter((_, i) => r.friendship >= (i === 0 ? 10 : 30)).map((t) => TRAIT_PREFS[t].name);
 }
+
+/** What they say back, out loud, in a bubble over their head. */
+const REPLIES: Partial<Record<InteractionId, { ok: string[]; bad: string[]; love?: string[]; hate?: string[] }>> = {
+  chat: { ok: ['Aye, you\'re not wrong.', 'Fancy that.', 'Is it? Well I never.'], bad: ['Mm.', 'If you say so.', 'Right. Well.'] },
+  joke: { ok: ['Ha! Oh, stop it!', 'Hah! That\'s a good one!', 'Ha! I\'m telling that one at the Cup.'], bad: ['...Was that a joke?', 'I don\'t get it.', 'Was that meant to be funny?'], love: ['HA! Oh, my sides!', 'Stop, stop, I\'ll do myself a mischief!'], hate: ['Don\'t joke about that. Ever.', 'Not funny. Not at all.'] },
+  compliment: { ok: ['Oh, go on.', 'Get away with you!', 'You\'re too kind.'], bad: ['What do you want?', 'Flattery\'s cheap.'], love: ['Oh! Well. Thank you.'] },
+  gossip: { ok: ['No! She never!', 'I knew it. I knew it!', 'You didn\'t hear it from me, then.'], bad: ['I don\'t hold with tittle-tattle.', 'That\'s none of our business.'], love: ['Ooh, tell me more!'] },
+  debate: { ok: ['Hm. You\'ve a point there.', 'I\'ll think on that.'], bad: ['Rubbish!', 'Nonsense, the lot of it.'], hate: ['I won\'t be lectured!'] },
+  brag: { ok: ['Is that so? Well done.', 'Blimey.'], bad: ['Big talk.', 'Course you did.'], hate: ['Nobody likes a show-off.'] },
+  confide: { ok: ['I won\'t tell a soul.', 'I\'m glad you told me.'], bad: ['That\'s... a lot.', 'I don\'t know what to say.'] },
+  flirt: { ok: ['Oh! You are awful.', 'Behave yourself.', 'Well, now.'], bad: ['Steady on!', 'In your dreams.', 'Not likely!'], love: ['You\'ll make me blush.'], hate: ['How dare you!'] },
+  business: { ok: ['Now you\'re talking.', 'Let\'s shake on it.'], bad: ['Come back with capital.', 'Not a chance.'] },
+  gift: { ok: ['For me? Thank you!', 'Oh, you shouldn\'t have.'], bad: ['Oh. Thanks, I suppose.'], love: ['Oh! It\'s perfect!'] },
+  insult: { ok: ['Ha! Fair enough.', 'You\'ve some nerve.'], bad: ['Say that again. I dare you.', 'Why, you...!', 'You\'ll regret that.'], hate: ['Right. That\'s it!'] },
+  help: { ok: ['Bless you, that\'s a weight off.', 'Thanks, I owe you one.'], bad: ['Mind! Mind the... never mind.'] },
+  treat: { ok: ['Oh, lovely. Ta!', 'Don\'t mind if I do.'], bad: ['I can pay my own way, thanks.'] },
+};
+
+export function replyLine(id: InteractionId, success: boolean, liked: boolean, disliked: boolean): string | null {
+  const r = REPLIES[id];
+  if (!r) return null;
+  const pool = success ? (liked && r.love) || r.ok : (disliked && r.hate) || r.bad;
+  return pick(pool);
+}

@@ -36,6 +36,13 @@ export class Portraits {
     rig.root.rotation.y = 0.25;
     rig.armL.rotation.x = 0.1;
     this.scene.add(rig.root);
+    // Frame the face wherever it is: children are shorter, heads are scaled.
+    rig.root.updateMatrixWorld(true);
+    const hp = rig.head.getWorldPosition(new THREE.Vector3());
+    const hs = rig.head.getWorldScale(new THREE.Vector3()).y;
+    const fy = hp.y + 0.24 * hs;
+    this.camera.position.set(0.55 * hs / 1.12, fy + 0.12 * hs, 1.95 * hs / 1.12);
+    this.camera.lookAt(0, fy, 0);
     const r = this.renderer;
     const prevTarget = r.getRenderTarget();
     const prevClear = r.getClearColor(new THREE.Color());

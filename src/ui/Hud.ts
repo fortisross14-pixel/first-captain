@@ -229,7 +229,17 @@ export class Hud {
       this.goalsPeek = false;
       this.renderGoals();
     };
-    goals.addEventListener('click', () => setGoalsOpen(goals.getAttribute('aria-expanded') !== 'true'));
+    goals.addEventListener('click', (e) => {
+      const g = (e.target as HTMLElement).closest('.goal-go') as HTMLElement | null;
+      if (g) {
+        e.stopPropagation();
+        const text = this.goalLines[Number(g.dataset.goal)];
+        setGoalsOpen(false);
+        if (text) this.onGoal?.(text);
+        return;
+      }
+      setGoalsOpen(goals.getAttribute('aria-expanded') !== 'true');
+    });
     this.q('.goals-btn').addEventListener('click', () => {
       sfx('page');
       this.needsOpen = false;
@@ -681,9 +691,27 @@ export class Hud {
     }
     btn.hidden = lines.length === 0 || (!open && !this.goalsPeek);
     this.q('.goals-n').textContent = lines.length ? String(lines.length) : '';
-    this.q('.goals-first').textContent = lines[0] ?? '';
-    this.q('.goals-rest').textContent = open ? lines.slice(1).join('\n') : lines.length > 1 ? `+${lines.length - 1}` : '';
+    const go = (i: number) => (this.goalRoute?.(lines[i]) ? `<span class="goal-go" role="button" data-goal="${i}" title="Take me there">Go</span>` : '');
+    const first = this.q('.goals-first');
+    first.textContent = lines[0] ?? '';
+    if (open && lines[0]) first.insertAdjacentHTML('beforeend', go(0));
+    const rest = this.q('.goals-rest');
+    if (open) {
+      rest.replaceChildren(...lines.slice(1).map((l, k) => {
+        const row = document.createElement('span');
+        row.className = 'goal-line';
+        row.textContent = l;
+        row.insertAdjacentHTML('beforeend', go(k + 1));
+        return row;
+      }));
+    } else rest.textContent = lines.length > 1 ? `+${lines.length - 1}` : '';
+    this.goalLines = lines;
   }
+
+  /** Whether a goal can be walked to, and walking to it (tap "Go" on a goal). */
+  goalRoute: ((text: string) => boolean) | null = null;
+  onGoal: ((text: string) => void) | null = null;
+  private goalLines: string[] = [];
 
   showPlace(place: Place, actions: Action[]): void {
     const panel = this.q('.panel');
@@ -706,11 +734,21 @@ export class Hud {
   /** Something was closed: a good moment to save. */
   onClosed: (() => void) | null = null;
 
+  /** The person menu closed (Goodbye, or a tap outside it). */
+  onPieClosed: (() => void) | null = null;
+
   hidePlace(): void {
     const was = !this.q('.panel').hidden || !this.q('.pie').hidden;
     this.q('.panel').hidden = true;
     this.q('.pie').hidden = true;
     if (was) this.onClosed?.();
+  }
+
+  /** Goodbye: the person menu closes and they go back to what they were doing. */
+  private sayGoodbye(): void {
+    const open = !this.q('.pie').hidden;
+    this.hidePlace();
+    if (open) this.onPieClosed?.();
   }
 
   /**
@@ -784,19 +822,42 @@ export class Hud {
         bye.style.setProperty('--y', `${Math.round(Math.sin(a) * r)}px`);
         bye.addEventListener('click', (e) => {
           e.stopPropagation();
-          this.hidePlace();
+          this.sayGoodbye();
         });
         bubbles.push(bye);
       }
       ring.replaceChildren(hub, ...bubbles);
     };
     render(items, null);
-    pie.onclick = () => this.hidePlace();
+    pie.onclick = () => this.sayGoodbye();
     pie.hidden = false;
   }
 
   /** A Sims-style bubble with an icon: what you said, or how they took it. */
-  iconBubble(x: number, y: number, what: string, tone: 'mine' | 'good' | 'bad'): void {
+  /** Bubbles pinned to someone in the street: they follow the speaker as people and the camera move. */
+  private readonly pinned: { el: HTMLElement; at: () => { x: number; y: number } | null; dy: number }[] = [];
+
+  private pin(el: HTMLElement, at?: () => { x: number; y: number } | null, dy = 0): void {
+    if (!at) return;
+    this.pinned.push({ el, at, dy });
+  }
+
+  /** Moves pinned bubbles to their speakers; called every frame. */
+  tickBubbles(): void {
+    for (let i = this.pinned.length - 1; i >= 0; i--) {
+      const p = this.pinned[i];
+      if (!p.el.isConnected) {
+        this.pinned.splice(i, 1);
+        continue;
+      }
+      const at = p.at();
+      if (!at) continue;
+      p.el.style.left = `${Math.max(80, Math.min(window.innerWidth - 80, at.x))}px`;
+      p.el.style.top = `${Math.max(90, at.y + p.dy)}px`;
+    }
+  }
+
+  iconBubble(x: number, y: number, what: string, tone: 'mine' | 'good' | 'bad', at?: () => { x: number; y: number } | null): void {
     const ICON: Record<string, string> = {
       chat: PIE_ICONS.talk, joke: '<circle cx="12" cy="12" r="8"/><path d="M8 14c1.2 2 6.8 2 8 0M9 10h.01M15 10h.01"/>', gossip: '<path d="M4 7h12v7H9l-3 3v-3H4z"/><path d="M18 9h2v7h-2v3l-3-3"/>',
       compliment: '<path d="M12 3l2.5 5.5 6 .7-4.5 4 1.3 6-5.3-3-5.3 3 1.3-6-4.5-4 6-.7z"/>', flirt: PIE_ICONS.romance, debate: '<path d="M4 19h16M6 19V9l6-5 6 5v10M10 19v-5h4v5"/>',
@@ -812,11 +873,12 @@ export class Hud {
     b.style.left = `${Math.max(40, Math.min(window.innerWidth - 40, x))}px`;
     b.style.top = `${Math.max(90, y)}px`;
     this.q('.bubbles').appendChild(b);
+    this.pin(b, at);
     setTimeout(() => b.remove(), 1800);
   }
 
   /** A speech bubble at a screen position, for a passer-by's greeting. */
-  bubble(name: string, text: string, x: number, y: number): void {
+  bubble(name: string, text: string, x: number, y: number, at?: () => { x: number; y: number } | null, ms = 3200): void {
     const b = document.createElement('div');
     b.className = 'bubble';
     const n = document.createElement('b');
@@ -825,7 +887,8 @@ export class Hud {
     b.style.left = `${Math.max(80, Math.min(window.innerWidth - 80, x))}px`;
     b.style.top = `${Math.max(90, y)}px`;
     this.q('.bubbles').appendChild(b);
-    setTimeout(() => b.remove(), 3200);
+    this.pin(b, at);
+    setTimeout(() => b.remove(), ms);
   }
 
   toast(text: string, ms = 2600): void {

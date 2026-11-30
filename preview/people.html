@@ -14,7 +14,7 @@ scene.add(new THREE.HemisphereLight(0xb8c4d8, 0x3a3028, 1.2));
 const sun = new THREE.DirectionalLight(0xfff0dc, 2.2); sun.position.set(3, 6, 5); sun.castShadow = true; scene.add(sun);
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x4d4b47 }));
 ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
-const looks = RESIDENTS.map((x) => x.look).slice(0, Number(q.get('n') || 8));
+const looks = RESIDENTS.map((x) => ({ ...x.look, ...(q.has('kids') ? { age: 0.6 } : {}), ...(q.has('old') ? { age: 1.8 } : {}) })).slice(0, Number(q.get('n') || 8));
 const rigs = looks.map((l, i) => { const g = createCharacter(l); g.root.position.x = (i - (looks.length - 1) / 2) * 0.9; scene.add(g.root); return g; });
 const top = q.has('top');
 const cam = new THREE.PerspectiveCamera(top ? 30 : 22, innerWidth / innerHeight, 0.1, 100);

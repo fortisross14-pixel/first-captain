@@ -175,6 +175,8 @@ export class Npc {
     r.body.position.x = 0;
     if (act && !this.walker.moving) this.pose(act, t + this.seed);
     else if (act === 'haul') this.pose(act, t + this.seed);
+    // A reaction (laughing, waving, storming) plays over the work pose.
+    if (this.walker.reacting) this.walker.applyReaction(t);
   }
 
   private setProp(act: Activity | null): void {

@@ -1,4 +1,4 @@
-/** Touch-first input: tap to act, pinch (or mouse wheel) to zoom. */
+/** Touch-first input: tap to act, pinch (or mouse wheel) to zoom; a mouse also hovers. */
 export class Input {
   private readonly pointers = new Map<number, { x: number; y: number; startX: number; startY: number; t: number }>();
   private pinchStart = 0;
@@ -8,6 +8,7 @@ export class Input {
     el: HTMLElement,
     private readonly onTap: (x: number, y: number) => void,
     private readonly onZoom: (factor: number) => void,
+    private readonly onHover?: (x: number, y: number) => void,
   ) {
     el.addEventListener('pointerdown', (e) => this.down(e));
     el.addEventListener('pointermove', (e) => this.move(e));
@@ -31,7 +32,10 @@ export class Input {
 
   private move(e: PointerEvent): void {
     const p = this.pointers.get(e.pointerId);
-    if (!p) return;
+    if (!p) {
+      if (e.pointerType === 'mouse') this.onHover?.(e.clientX, e.clientY);
+      return;
+    }
     p.x = e.clientX;
     p.y = e.clientY;
     if (this.pointers.size === 2 && this.pinchStart > 0) {
