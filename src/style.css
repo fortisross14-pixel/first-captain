@@ -55,7 +55,7 @@ body { font-family: var(--f-body); font-weight: 400; color: var(--pale); -webkit
 }
 .ruled { outline: 1px solid var(--rule); outline-offset: -6px; }
 @keyframes paste { 0% { opacity: 0; transform: translateY(14px) rotate(1.2deg) scale(.97); filter: blur(4px); } 100% { opacity: 1; transform: none; filter: none; } }
-@keyframes condense { 0% { opacity: 0; filter: blur(10px); letter-spacing: .25em; } 100% { opacity: 1; filter: none; } }
+@keyframes condense { 0% { opacity: 0; filter: blur(8px); } 100% { opacity: 1; filter: none; } }
 
 /* --- Buttons: notched tickets ----------------------------------------- */
 button { font: 500 16px var(--f-display); color: var(--pale); background: none; border: 0; cursor: pointer; min-height: 44px; padding: 0 16px; }
